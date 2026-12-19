@@ -104,7 +104,7 @@ def entry(msg):
             text += ' (사진도 보냄)'
     uid = str(msg.author.id)
     return {'id': msg.id, 'from_acc': f'c:{key}' if key else f'u:{uid}', 'text': text[:1500], 'lid': lid, 'bot': bool(key),
-            'at': msg.created_at, 'name': getattr(msg.author, 'display_name', '') or msg.author.name, 'own': uid == OWNER}
+            'at': msg.created_at, 'name': getattr(msg.author, 'display_name', '') or msg.author.name, 'uid': uid}
 
 
 async def get_thread(ch, limit=40):
@@ -117,10 +117,24 @@ async def get_thread(ch, limit=40):
     return out
 
 
-def build_info(ch, chars, thread):
+def owner_of(c):
+    """이 캐릭터의 주인 (= 앱 속 {user}) 디스코드 ID. /캐릭터 주인 으로 정한 것, 없으면 봇 주인"""
+    return str((store.d.get('owners') or {}).get(c.key) or OWNER)
+
+
+def owned_by(uid, chars):
+    """이 사람을 주인으로 둔 캐릭터 (없으면 None)"""
+    return next((c for c in chars if owner_of(c) == uid), None)
+
+
+def build_info(ch, chars, thread, me):
+    """me = 지금 말하는 캐릭터. 그 캐릭터의 주인만 {user} 로, 다른 캐릭터의 주인은 '그 캐릭터의 사람' 으로"""
     own, ppl = {}, {}
+    seen = {d['uid']: d['name'] for d in thread if d.get('uid')}
     for c in chars:
         ppl[f'c:{c.key}'] = {'dc': 'char', 'name': dname(c), 'handle': c.handle, 'ckey': c.key, 'app': c.app.name}
+        if owner_of(c) != owner_of(me):                 # 다른 사람이 주인인 캐릭터
+            ppl[f'c:{c.key}']['owner'] = seen.get(owner_of(c)) or '다른 사람'
     for d in thread:
         a = d['from_acc']
         if a in own or a in ppl:
@@ -128,10 +142,13 @@ def build_info(ch, chars, thread):
         if a.startswith('c:') and a[2:] in roster.chars:          # 이 채널에서 빠진 캐릭터가 예전에 한 말
             c = roster.chars[a[2:]]
             ppl[a] = {'dc': 'char', 'name': dname(c), 'handle': c.handle, 'ckey': c.key, 'app': c.app.name}
-        elif a.startswith('u:') and d['own']:
+        elif a.startswith('u:') and d['uid'] == owner_of(me):
             own[a] = {'dc': 'own', 'own': True}
         elif a.startswith('u:'):
+            x = owned_by(d['uid'], [c for c in chars if c.key != me.key])
             ppl[a] = {'dc': 'human', 'name': d['name']}
+            if x:
+                ppl[a].update(of=dname(x), of_user=x.user_name)
     members = [k for k in ppl if k[2:] in {c.key for c in chars} or not k.startswith('c:')] + list(own)
     return {'grp': {'name': getattr(ch, 'name', '') or '채널', 'members': members}, 'own': own, 'ppl': ppl}
 
@@ -139,6 +156,11 @@ def build_info(ch, chars, thread):
 def dname(c):
     """디스코드에서 쓰는 이름 (/캐릭터 이름 으로 정한 것, 없으면 앱 이름)"""
     return (store.d.get('names') or {}).get(c.key) or c.name
+
+
+def dc_models(c):
+    """디스코드에서만 쓸 모델 목록 (없으면 None = 앱 설정 그대로)"""
+    return (store.d.get('dc_models') or {}).get(c.key) or None
 
 
 def chan_mem(ch):
@@ -211,13 +233,13 @@ async def speak(ch, conf, c):
         return 0
     thread = await get_thread(ch)
     chars = active(conf)
-    info = build_info(ch, chars, thread)
+    info = build_info(ch, chars, thread, c)
     scan = [d['text'] for d in thread[-8:] if d['text']]
     try:
         async with ch.typing():
             out, use = await asyncio.to_thread(locked, c.app.speak, c.cid, f'c:{c.key}', info, thread,
                                                conf.get('mem') or 'summary', extra_short(ch), scan,
-                                               (store.d.get('names') or {}).get(c.key, ''))
+                                               (store.d.get('names') or {}).get(c.key, ''), dc_models(c))
     except Exception as e:
         warn('답 못 씀', e)
         return 0
@@ -295,13 +317,17 @@ async def summarize(ch, chars):
     if len(rows) < SUM_AT:
         return
     part = rows[:-SUM_KEEP]
-    nm = lambda d: dname(roster.chars[d['from_acc'][2:]]) if d['bot'] and d['from_acc'][2:] in roster.chars else \
-        '{user}' if d['own'] else d['name']
+    def nm(d):
+        if d['bot']:
+            k = d['from_acc'][2:]
+            return dname(roster.chars[k]) if k in roster.chars else '캐릭터'
+        x = owned_by(d['uid'], chars)
+        return f"{x.user_name}({d['name']}, {dname(x)}의 주인)" if x else d['name']
     lines = [f"[{d['at'].astimezone(KST).strftime('%m-%d %H:%M')}] {nm(d)}: "
              f"{d['text'] or ('(이모티콘)' if d['lid'] else '(사진)')}" for d in part]
     c = chars[0]
     try:
-        text, use = await asyncio.to_thread(locked, c.app.summarize, c.cid, getattr(ch, 'name', ''), lines)
+        text, use = await asyncio.to_thread(locked, c.app.summarize, c.cid, getattr(ch, 'name', ''), lines, dc_models(c))
     except (SystemExit, Exception) as e:
         warn('기억 정리 못 함', e)
         return
@@ -391,7 +417,8 @@ async def cmd_list(it: discord.Interaction):
         return await deny(it)
     here = {c.key for c in active(store.channel(it.channel_id))}
     conf = store.channel(it.channel_id) or {}
-    lines = [('● ' if k in here else '○ ') + char_label(c) for k, c in roster.chars.items()]
+    who = lambda c: f"<@{owner_of(c)}>" if owner_of(c) else '(없음)'
+    lines = [('● ' if k in here else '○ ') + char_label(c) + f' · 주인 {who(c)}' for k, c in roster.chars.items()]
     await it.response.send_message('\n'.join(lines or ['(불러온 캐릭터 없음)']) +
                                    f"\n\n● = 이 채널에 있음 · 기억 쓰기: {MEM_MODES.get(conf.get('mem') or 'summary')}", ephemeral=True)
 
@@ -422,6 +449,44 @@ async def cmd_del(it: discord.Interaction, key: str):
     conf = store.channel(it.channel_id) or {}
     store.set_chars(it.channel_id, [k for k in conf.get('chars') or [] if k != key])
     await it.response.send_message('뺐어요.', ephemeral=True)
+
+
+@grp.command(name='주인', description='이 캐릭터가 주인({user})으로 대할 사람 (비우면 봇 주인)')
+@app_commands.rename(key='캐릭터', who='사람')
+@app_commands.autocomplete(key=ac_all)
+async def cmd_owner(it: discord.Interaction, key: str, who: discord.User = None):
+    if not is_owner(it):
+        return await deny(it)
+    if key not in roster.chars:
+        return await it.response.send_message('그런 캐릭터가 없어요. 목록에서 골라 주세요.', ephemeral=True)
+    owners = store.d.setdefault('owners', {})
+    if who and str(who.id) != OWNER:
+        owners[key] = str(who.id)
+    else:
+        owners.pop(key, None)
+    store.save()
+    c = roster.chars[key]
+    await it.response.send_message(f'{dname(c)} 의 주인: <@{owner_of(c)}>', ephemeral=True,
+                                   allowed_mentions=discord.AllowedMentions.none())
+
+
+@grp.command(name='모델', description='디스코드에서만 쓸 모델 (쉼표로 여러 개, 위부터 차례로. 비우면 앱 설정 그대로)')
+@app_commands.rename(key='캐릭터', models='모델')
+@app_commands.autocomplete(key=ac_all)
+async def cmd_model(it: discord.Interaction, key: str, models: str = ''):
+    if not is_owner(it):
+        return await deny(it)
+    if key not in roster.chars:
+        return await it.response.send_message('그런 캐릭터가 없어요. 목록에서 골라 주세요.', ephemeral=True)
+    ml = list(dict.fromkeys(x.strip() for x in re.split(r'[,\n]', models) if re.fullmatch(r'[A-Za-z0-9._@/-]{2,80}', x.strip())))[:6]
+    dm = store.d.setdefault('dc_models', {})
+    if ml:
+        dm[key] = ml
+    else:
+        dm.pop(key, None)
+    store.save()
+    c = roster.chars[key]
+    await it.response.send_message(f"{dname(c)} 디스코드 모델: " + (', '.join(ml) if ml else '앱 설정 그대로'), ephemeral=True)
 
 
 @grp.command(name='이름', description='디스코드에서만 쓸 캐릭터 이름 (비우면 앱 이름으로)')
@@ -461,8 +526,12 @@ async def cmd_use(it: discord.Interaction):
     if not is_owner(it):
         return await deny(it)
     u = store.d['usage'].get(today()) or {}
+    ms = sorted((u.get('models') or {}).items(), key=lambda x: -x[1])
+    mline = '\n'.join(f'· {m}: {n}번' for m, n in ms) or '· (아직 없음)'
+    setl = '\n'.join(f"· {dname(roster.chars[k])}: {', '.join(v)}" for k, v in (store.d.get('dc_models') or {}).items() if k in roster.chars)
     await it.response.send_message(f"오늘 {u.get('n', 0)} / {DAILY_MAX}번 · 입력 {u.get('in', 0):,} · 출력 {u.get('out', 0):,} · "
-                                   f"생각 {u.get('think', 0):,} 토큰 · 실패 {u.get('fail', 0)}", ephemeral=True)
+                                   f"생각 {u.get('think', 0):,} 토큰 · 실패 {u.get('fail', 0)}\n\n모델별 (성공한 호출)\n{mline}"
+                                   + (f"\n\n디스코드 전용 모델\n{setl}" if setl else '\n\n디스코드 전용 모델: 없음 (앱 설정 그대로)'), ephemeral=True)
 
 
 @tree.error

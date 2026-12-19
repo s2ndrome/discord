@@ -38,6 +38,9 @@ DC_RULE_FROM = '인스타그램 단체 디엠방이야.'
 DC_RULE_TO = '디스코드 서버의 채널이야 (여러 사람이 같이 쓰는 단체 대화방).'
 OWN_HOW = '{user} 본인이야. 디스코드 채널에서 같이 얘기하고 있어. 평소 {user}를 대하는 그대로.'
 HUMAN_HOW = '디스코드 서버에 같이 있는 사람이야. {user}와는 다른 사람이고, 처음 알게 된 사이처럼 캐릭터 성격대로 대해.'
+HUMAN_OF_HOW = ('{of}의 주인이야 ({of}이(가) 이 사람을 부르는 이름: {of_user}). {user}와는 다른 사람이야. '
+                '너와는 따로 정해진 관계가 없으니 처음 알게 된 사이처럼, 캐릭터 성격대로 대해.')
+CHAR_OTHER_HOW = '디스코드에 같이 있는 {owner}의 캐릭터야 ({app} 쪽). {user}의 캐릭터가 아니야. 따로 정해진 관계가 없으니 처음 알게 된 사이처럼, 캐릭터 성격대로 대해.'
 CHAR_HOW = '{user}와(과) 친한 다른 캐릭터야 ({app} 쪽). 따로 정해진 관계가 없으니 처음 알게 된 사이처럼, 캐릭터 성격대로 대해.'
 SUM_SP = '너는 대화 기록을 간결하게 정리하는 비서야.'
 
@@ -81,6 +84,13 @@ def vertex_patch(orig):
     return vt
 
 
+def dc_model_cfg(cfg, dc_models):
+    """디스코드에서만 쓸 모델 (/캐릭터 모델). 정했으면 그 모델만 차례로 씀 (앱 모델로 안 넘어감)"""
+    if not dc_models:
+        return cfg
+    return dict(cfg, models={'light': list(dc_models), 'main': []})
+
+
 class Char:
     """캐릭터 하나 (key 예: t:main, cotalk:cmx8...)"""
 
@@ -91,6 +101,7 @@ class Char:
         self.name = str(m.C(cfg, 'ai_name') or '캐릭터')[:40]
         self.real = str(cfg.get('ai_real_name') or '').strip()[:40]
         self.handle = app.handle_of(cid, store)
+        self.user_name = str(m.C(cfg, 'user_name') or '나')[:30]
         self.avatar = app.avatar_of(cfg)
         self.avatar_hash = hashlib.sha1(self.avatar).hexdigest()[:12] if self.avatar else ''
 
@@ -144,12 +155,17 @@ class App:
             if dc == 'own':
                 return '{user}', OWN_HOW
             if dc == 'human':
+                if p.get('of'):                              # 다른 캐릭터의 주인
+                    return str(p.get('name') or '누군가')[:30], m.fix_josa(
+                        HUMAN_OF_HOW.replace('{of}', p['of']).replace('{of_user}', p.get('of_user') or p['of']))
                 return str(p.get('name') or '누군가')[:30], HUMAN_HOW
             if dc == 'char':
                 if p.get('handle'):
                     nm, how = orig_who(cfg, p)
                     if '친구가 만든 캐릭터' not in how:        # 로어북 · 인스타 관계에 있는 캐릭터 → 그 관계대로
                         return nm, how
+                if p.get('owner'):
+                    return str(p.get('name') or '캐릭터')[:30], m.fix_josa(CHAR_OTHER_HOW.replace('{owner}', p['owner']).replace('{app}', p.get('app') or ''))
                 return str(p.get('name') or '캐릭터')[:30], CHAR_HOW.replace('{app}', p.get('app') or '')
             return orig_who(cfg, p)
         m.sb_who = sb_who
@@ -212,12 +228,13 @@ class App:
         return json.loads(self.mod.unseal(text).decode())
 
     # ------------------------------------------------------------ 말하기
-    def speak(self, cid, ms, info, thread, mem_mode, extra_short, scan, dc_name=''):
+    def speak(self, cid, ms, info, thread, mem_mode, extra_short, scan, dc_name='', dc_models=None):
         """sb_grp_write 그대로 → [('text', 글) | ('sticker', png) | ('photo', jpg)], 사용량"""
         m = self.mod
         cfg, store = self.ctx(cid)
         if dc_name:                                      # 디스코드에서 쓰는 이름 (앱 설정은 안 바뀜)
             cfg = dict(cfg, ai_name=dc_name)
+        cfg = dc_model_cfg(cfg, dc_models)
         st = dict(store)
         if mem_mode == 'none':                           # 앱 기억 안 씀
             st['memory'], st['short'] = {'summary': '', 'upto': ''}, []
@@ -248,10 +265,11 @@ class App:
         m.USAGE.clear()
         return out, use
 
-    def summarize(self, cid, ch_name, lines):
+    def summarize(self, cid, ch_name, lines, dc_models=None):
         """디스코드 대화 한 구간 요약 (앱의 make_memory 와 같은 식)"""
         m = self.mod
         cfg, _ = self.ctx(cid)
+        cfg = dc_model_cfg(cfg, dc_models)
         u = str(m.C(cfg, 'user_name'))
         lines = [x.replace('{user}', u) for x in lines]
         prompt = (f"아래는 디스코드 서버의 #{ch_name} 채널에서 여러 사람과 캐릭터가 나눈 대화의 한 구간이야. 이 구간에 있었던 일을 600자 안쪽으로 요약해 줘.\n"

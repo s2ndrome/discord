@@ -66,6 +66,9 @@ class Store:
                 continue
             for k in ('in', 'out', 'think'):
                 u[k] += int(c.get(k) or 0)
+            ms = u.setdefault('models', {})                 # 모델 이름별 호출 횟수
+            m = str(c.get('model') or '?')[:60]
+            ms[m] = ms.get(m, 0) + 1
         for k in sorted(self.d['usage'])[:-60]:       # 60일치만
             self.d['usage'].pop(k, None)
         self.save()
