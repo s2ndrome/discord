@@ -678,6 +678,30 @@ async def cmd_mem(it: discord.Interaction, mode: app_commands.Choice[str]):
     await it.response.send_message(f'기억 쓰기: {mode.name}', ephemeral=True)
 
 
+@tree.command(name='기억보기', description='이 채널의 디스코드 기억 (나만 보임)')
+async def cmd_mem_view(it: discord.Interaction):
+    if not is_owner(it):
+        return await deny(it)
+    ch = it.channel
+    mem = chan_mem(ch) if ch else {'list': []}
+    items = mem['list']
+    if not items:
+        return await it.response.send_message('아직 이 채널의 디스코드 기억이 없어요. 정리 안 된 대화가 60개 넘게 쌓이면 앞부분을 요약해서 생겨요.', ephemeral=True)
+    sent = {k: len(v) for k, v in (store.d.get('export') or {}).items()}
+    parts = [f"**{i['from'][5:16].replace('T', ' ')} ~ {i['upto'][5:16].replace('T', ' ')}**\n{i['summary']}" for i in items]
+    head = f"이 채널 기억 {len(items)}개 (최근 8개까지 둠, 오래된 순)\n앱으로 넘길 몫: " + (', '.join(f"{dname(roster.chars[k])} {n}개" for k, n in sent.items() if k in roster.chars) or '없음')
+    chunks, cur = [], head
+    for p_ in parts:
+        if len(cur) + len(p_) + 2 > 1900:
+            chunks.append(cur)
+            cur = ''
+        cur += ('\n\n' if cur else '') + p_[:1900]
+    chunks.append(cur)
+    await it.response.send_message(chunks[0], ephemeral=True)
+    for c_ in chunks[1:5]:
+        await it.followup.send(c_, ephemeral=True)
+
+
 @tree.command(name='사용량', description='오늘 AI 호출 횟수')
 async def cmd_use(it: discord.Interaction):
     if not is_owner(it):
