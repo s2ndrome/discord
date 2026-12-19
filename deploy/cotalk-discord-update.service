@@ -1,0 +1,6 @@
+[Unit]
+Description=디스코드 봇 코드 새로 받기 (바뀌었을 때만 다시 시작)
+
+[Service]
+Type=oneshot
+ExecStart=/bin/bash /opt/cotalk-discord/deploy/update.sh

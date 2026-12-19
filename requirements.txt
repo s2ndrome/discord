@@ -1,0 +1,4 @@
+discord.py>=2.4,<3
+cryptography
+pillow
+anthropic[vertex]

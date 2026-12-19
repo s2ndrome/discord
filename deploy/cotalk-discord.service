@@ -1,0 +1,22 @@
+[Unit]
+Description=t · cotalk 캐릭터 디스코드 봇
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+User=cotalkbot
+EnvironmentFile=/etc/cotalk-discord.env
+Environment=PYTHONDONTWRITEBYTECODE=1 PYTHONUNBUFFERED=1 HOME=/var/lib/cotalk-discord
+WorkingDirectory=/opt/cotalk-discord
+ExecStart=/opt/cotalk-discord/.venv/bin/python -m bot.main
+Restart=always
+RestartSec=30
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=true
+PrivateTmp=true
+ReadWritePaths=/var/lib/cotalk-discord
+MemoryMax=750M
+
+[Install]
+WantedBy=multi-user.target

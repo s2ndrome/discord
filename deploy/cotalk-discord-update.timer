@@ -1,0 +1,10 @@
+[Unit]
+Description=디스코드 봇 코드 새로 받기 (1시간마다)
+
+[Timer]
+OnBootSec=10min
+OnUnitActiveSec=1h
+RandomizedDelaySec=5min
+
+[Install]
+WantedBy=timers.target

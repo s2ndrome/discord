@@ -1,0 +1,547 @@
+"""디스코드 봇: 채널마다 정한 t · cotalk 캐릭터가 앱의 단체방 규칙 그대로 대화함.
+
+  python -m bot.main            # VM 에서는 systemd 가 실행 (deploy/ 참고)
+
+- 사람이 말하면 몇 초 기다렸다가(연달아 쓰는 것 기다림) 캐릭터가 답함. 이름이 불린 캐릭터는 꼭, 나머지는 확률로
+- 캐릭터끼리도 받아침. 사람 말 없이 캐릭터 메시지가 GRP_BOT_MAX(8)개 쌓이면 쉼 (앱 단체방과 같음)
+- 캐릭터마다 웹훅 하나 (이름 · 앱 프사로 보임)
+- 로그에는 오류 종류 · 개수만. 대화 내용 · 채널 이름 · 비밀은 안 찍음
+"""
+import asyncio
+import base64
+import hashlib
+import io
+import json
+import logging
+import os
+import random
+import re
+import sys
+import urllib.error
+import urllib.request
+from datetime import datetime
+from zoneinfo import ZoneInfo
+
+import discord
+from discord import app_commands
+
+from . import secrets_src
+from .chars import LOCK, Roster
+from .store import MEM_MODES, Store
+
+logging.basicConfig(level=logging.INFO, format='%(asctime)s %(levelname)s %(message)s')
+logging.getLogger('discord').setLevel(logging.WARNING)
+logging.getLogger('discord.client').setLevel(logging.ERROR)      # 음성 기능 없음 경고는 안 찍음
+log = logging.getLogger('bot')
+
+STATE_DIR = os.environ.get('STATE_DIR') or '/var/lib/cotalk-discord'
+OWNER = str(os.environ.get('OWNER_DISCORD_ID') or '').strip()
+DAILY_MAX = int(os.environ.get('DAILY_MAX') or 150)          # 하루 최대 AI 호출 (답 + 기억 정리)
+DEBOUNCE = float(os.environ.get('DEBOUNCE_SEC') or 6)
+CHAIN_P = float(os.environ.get('CHAIN_P') or 0.6)            # 캐릭터끼리 한 번 더 받아칠 확률
+CHAIN_ROUNDS = 3
+SUM_AT, SUM_KEEP = 60, 20       # 기억 정리: 정리 안 된 메시지가 60개 넘으면 최근 20개 빼고 요약
+EXPORT_REPO = os.environ.get('EXPORT_REPO') or 's2ndrome/discord'
+EXPORT_EVERY = 3600
+REFRESH_EVERY = 300
+KST = ZoneInfo('Asia/Seoul')
+
+intents = discord.Intents.default()
+intents.message_content = True
+client = discord.Client(intents=intents, allowed_mentions=discord.AllowedMentions.none())
+tree = app_commands.CommandTree(client)
+
+roster: Roster = None
+store: Store = None
+HOOK_OWNER = {}          # 웹훅 id → 캐릭터 key
+HOOKS = {}               # (채널 id, 캐릭터 key) → Webhook
+CH = {}                  # 채널 id → 진행 상태
+NOTED = set()
+
+
+def today():
+    return datetime.now(KST).strftime('%Y-%m-%d')
+
+
+def warn(what, e):
+    log.warning('[%s] %s', what, type(e).__name__)
+
+
+def locked(fn, *a):
+    with LOCK:
+        return fn(*a)
+
+
+# ---------------------------------------------------------------- 채널 · 대화
+def conf_for(ch):
+    c = store.channel(ch.id)
+    if not c and isinstance(ch, discord.Thread):
+        c = store.channel(ch.parent_id)
+    return c
+
+
+def active(conf):
+    return [roster.chars[k] for k in (conf or {}).get('chars') or [] if k in roster.chars]
+
+
+def entry(msg):
+    """디스코드 메시지 → sb_grp_write 가 읽는 모양"""
+    if msg.type not in (discord.MessageType.default, discord.MessageType.reply):
+        return None
+    key = HOOK_OWNER.get(msg.webhook_id) if msg.webhook_id else None
+    if not key and (msg.author.bot or msg.webhook_id):
+        return None                                   # 다른 봇 · 다른 웹훅은 무시
+    text, lid = (msg.clean_content or '').strip(), ''
+    if key:
+        if msg.attachments and msg.attachments[0].filename.startswith('stk'):
+            text, lid = '', 'stk' + str(msg.id)       # 캐릭터가 보낸 이모티콘 (실제 사진 아님)
+    else:
+        if msg.stickers and not text:
+            lid = 'stk' + str(msg.id)                 # 디스코드 스티커 = 그림 이모티콘
+        elif msg.stickers:
+            text += ' (그림 이모티콘도 보냄)'
+        if msg.attachments and text:
+            text += ' (사진도 보냄)'
+    uid = str(msg.author.id)
+    return {'id': msg.id, 'from_acc': f'c:{key}' if key else f'u:{uid}', 'text': text[:1500], 'lid': lid, 'bot': bool(key),
+            'at': msg.created_at, 'name': getattr(msg.author, 'display_name', '') or msg.author.name, 'own': uid == OWNER}
+
+
+async def get_thread(ch, limit=40):
+    out = []
+    async for m in ch.history(limit=limit):
+        e = entry(m)
+        if e:
+            out.append(e)
+    out.reverse()
+    return out
+
+
+def build_info(ch, chars, thread):
+    own, ppl = {}, {}
+    for c in chars:
+        ppl[f'c:{c.key}'] = {'dc': 'char', 'name': c.name, 'handle': c.handle, 'ckey': c.key, 'app': c.app.name}
+    for d in thread:
+        a = d['from_acc']
+        if a in own or a in ppl:
+            continue
+        if a.startswith('c:') and a[2:] in roster.chars:          # 이 채널에서 빠진 캐릭터가 예전에 한 말
+            c = roster.chars[a[2:]]
+            ppl[a] = {'dc': 'char', 'name': c.name, 'handle': c.handle, 'ckey': c.key, 'app': c.app.name}
+        elif a.startswith('u:') and d['own']:
+            own[a] = {'dc': 'own', 'own': True}
+        elif a.startswith('u:'):
+            ppl[a] = {'dc': 'human', 'name': d['name']}
+    members = [k for k in ppl if k[2:] in {c.key for c in chars} or not k.startswith('c:')] + list(own)
+    return {'grp': {'name': getattr(ch, 'name', '') or '채널', 'members': members}, 'own': own, 'ppl': ppl}
+
+
+def chan_mem(ch):
+    return store.d['mem'].setdefault(str(ch.id), {'list': [], 'upto': 0})
+
+
+def extra_short(ch):
+    return [{'from': i['from'], 'upto': i['upto'], 'summary': f"(디스코드 #{i.get('ch') or ''} 채널에서) {i['summary']}"}
+            for i in chan_mem(ch)['list']]
+
+
+# ---------------------------------------------------------------- 웹훅 (캐릭터마다 이름 · 프사)
+def hook_name(c):
+    n = re.sub(r'(?i)discord|clyde', '', c.name).strip()
+    return (n or '캐릭터')[:80]
+
+
+async def hook_for(ch, c):
+    parent = ch.parent if isinstance(ch, discord.Thread) else ch
+    k = (parent.id, c.key)
+    saved = store.d['hooks'].setdefault(str(parent.id), {})
+    info = saved.get(c.key) or {}
+    wh = HOOKS.get(k)
+    if wh is None and info.get('id'):
+        try:
+            wh = await client.fetch_webhook(int(info['id']))
+        except (discord.NotFound, discord.Forbidden):
+            wh = None
+    if wh is None:
+        wh = await parent.create_webhook(name=hook_name(c), avatar=c.avatar or None, reason='캐릭터 대화')
+    elif info.get('av') != c.avatar_hash or info.get('name') != c.name:
+        try:
+            await wh.edit(name=hook_name(c), avatar=c.avatar or None)
+        except discord.HTTPException as e:
+            warn('웹훅 프사 못 바꿈', e)
+    HOOKS[k] = wh
+    HOOK_OWNER[wh.id] = c.key
+    if saved.get(c.key) != {'id': wh.id, 'av': c.avatar_hash, 'name': c.name}:
+        saved[c.key] = {'id': wh.id, 'av': c.avatar_hash, 'name': c.name}
+        store.save()
+    return wh
+
+
+async def send(ch, c, kind, v):
+    wh = await hook_for(ch, c)
+    kw = {'username': hook_name(c), 'wait': True, 'allowed_mentions': discord.AllowedMentions.none()}
+    if isinstance(ch, discord.Thread):
+        kw['thread'] = ch
+    if kind == 'text':
+        await wh.send(content=v, **kw)
+    elif kind == 'sticker':
+        await wh.send(file=discord.File(io.BytesIO(v), filename='stk.png'), **kw)
+    elif kind == 'photo':
+        await wh.send(file=discord.File(io.BytesIO(v), filename='photo.jpg'), **kw)
+
+
+# ---------------------------------------------------------------- 말하기
+def over_cap():
+    if store.used_today(today()) < DAILY_MAX:
+        return False
+    if today() not in NOTED:
+        NOTED.add(today())
+        log.warning('[오늘 AI 호출 한도 %d번 다 씀] 내일 다시', DAILY_MAX)
+    return True
+
+
+async def speak(ch, conf, c):
+    """캐릭터 c 가 한 차례 말함 → 보낸 메시지 수"""
+    if over_cap():
+        return 0
+    thread = await get_thread(ch)
+    chars = active(conf)
+    info = build_info(ch, chars, thread)
+    scan = [d['text'] for d in thread[-8:] if d['text']]
+    try:
+        async with ch.typing():
+            out, use = await asyncio.to_thread(locked, c.app.speak, c.cid, f'c:{c.key}', info, thread,
+                                               conf.get('mem') or 'summary', extra_short(ch), scan)
+    except Exception as e:
+        warn('답 못 씀', e)
+        return 0
+    store.add_usage(today(), use)
+    n = 0
+    for i, (kind, v) in enumerate(out):
+        if i:
+            wait = min(0.8 + (len(v) / 12 if kind == 'text' else 1.5), 6) * random.uniform(0.7, 1.2)
+            async with ch.typing():
+                await asyncio.sleep(wait)
+        try:
+            await send(ch, c, kind, v)
+            n += 1
+        except discord.HTTPException as e:
+            warn('못 보냄', e)
+            break
+    return n
+
+
+async def round_(ch, st):
+    conf = conf_for(ch)
+    chars = active(conf)
+    if not chars:
+        return
+    thread = await get_thread(ch)
+    tail = []
+    for d in reversed(thread):                       # 마지막 캐릭터 말 뒤로 사람이 한 말
+        if d['bot']:
+            break
+        tail.append(d['text'])
+    if not tail:
+        return
+    txt = ' '.join(tail)
+    called = [c for c in chars if c.called(txt)]
+    resp = called or [c for c in chars if random.random() < 0.55] or [random.choice(chars)]
+    random.shuffle(resp)
+    for i, c in enumerate(resp):
+        if st['dirty']:
+            return
+        if i:
+            await asyncio.sleep(random.uniform(1.5, 4))
+        await speak(ch, conf, c)
+    bot_max = int(getattr(chars[0].app.mod, 'GRP_BOT_MAX', 8) or 8)
+    for _ in range(CHAIN_ROUNDS):                    # 캐릭터끼리 받아치기
+        if len(chars) < 2 or st['dirty'] or random.random() > CHAIN_P:
+            break
+        thread = await get_thread(ch)
+        n_bot = 0
+        for d in reversed(thread):
+            if not d['bot']:
+                break
+            n_bot += 1
+        if n_bot >= bot_max:
+            break
+        last = thread[-1]['from_acc'] if thread else ''
+        pool = [c for c in chars if f'c:{c.key}' != last]
+        if not pool:
+            break
+        await asyncio.sleep(random.uniform(2, 6))
+        await speak(ch, conf, random.choice(pool))
+    await summarize(ch, chars)
+
+
+async def summarize(ch, chars):
+    """정리 안 된 디스코드 대화가 많아지면 요약해서 채널 기억으로 (앱 기억으로 넘길 몫도)"""
+    mem = chan_mem(ch)
+    if not mem['upto'] or over_cap():
+        return
+    try:
+        msgs = [m async for m in ch.history(limit=200, after=discord.Object(id=int(mem['upto'])), oldest_first=True)]
+    except discord.HTTPException as e:
+        warn('기억 정리용 대화 못 읽음', e)
+        return
+    rows = [e for e in (entry(m) for m in msgs) if e]
+    if len(rows) < SUM_AT:
+        return
+    part = rows[:-SUM_KEEP]
+    nm = lambda d: roster.chars[d['from_acc'][2:]].name if d['bot'] and d['from_acc'][2:] in roster.chars else \
+        '{user}' if d['own'] else d['name']
+    lines = [f"[{d['at'].astimezone(KST).strftime('%m-%d %H:%M')}] {nm(d)}: "
+             f"{d['text'] or ('(이모티콘)' if d['lid'] else '(사진)')}" for d in part]
+    c = chars[0]
+    try:
+        text, use = await asyncio.to_thread(locked, c.app.summarize, c.cid, getattr(ch, 'name', ''), lines)
+    except (SystemExit, Exception) as e:
+        warn('기억 정리 못 함', e)
+        return
+    store.add_usage(today(), use)
+    iso = lambda d: d['at'].astimezone(KST).isoformat(timespec='seconds')
+    item = {'from': iso(part[0]), 'upto': iso(part[-1]), 'summary': text, 'ch': getattr(ch, 'name', ''), 'at': datetime.now(KST).isoformat(timespec='seconds')}
+    mem['list'] = (mem['list'] + [item])[-8:]
+    mem['upto'] = part[-1]['id']
+    for c in chars:                                  # 앱 기억으로 넘길 몫 (캐릭터마다)
+        ex = store.d['export'].setdefault(c.key, [])
+        ex.append(item)
+        store.d['export'][c.key] = ex[-50:]
+    store.save()
+    log.info('채널 기억 하나 정리함')
+
+
+async def run_channel(ch):
+    st = CH[ch.id]
+    try:
+        await asyncio.sleep(DEBOUNCE)
+        st['running'] = True
+        while st['dirty']:
+            st['dirty'] = False
+            try:
+                await round_(ch, st)
+            except Exception as e:
+                warn('차례 진행 실패', e)
+            if st['dirty']:
+                await asyncio.sleep(DEBOUNCE)
+    except asyncio.CancelledError:
+        pass
+    finally:
+        st['running'] = False
+
+
+@client.event
+async def on_message(msg):
+    if msg.author.bot or msg.webhook_id or not msg.guild:
+        return
+    conf = conf_for(msg.channel)
+    if not active(conf):
+        return
+    st = CH.setdefault(msg.channel.id, {'task': None, 'running': False, 'dirty': False})
+    st['dirty'] = True
+    t = st['task']
+    if t and not t.done():
+        if st['running']:
+            return                                   # 진행 중인 차례가 끝나면 이어서 봄
+        t.cancel()
+    st['task'] = asyncio.create_task(run_channel(msg.channel))
+
+
+@client.event
+async def on_error(event, *a, **kw):
+    log.warning('[이벤트 오류] %s %s', event, type(sys.exc_info()[1]).__name__)
+
+
+# ---------------------------------------------------------------- 슬래시 명령 (주인만)
+def is_owner(it):
+    return bool(OWNER) and str(it.user.id) == OWNER
+
+
+async def deny(it):
+    await it.response.send_message('이 명령은 봇 주인만 쓸 수 있어요.', ephemeral=True)
+
+
+def char_label(c):
+    return f"{c.name}{' (' + c.real + ')' if c.real and c.real != c.name else ''} · {c.app.name}"
+
+
+grp = app_commands.Group(name='캐릭터', description='이 채널에서 대화할 캐릭터')
+
+
+async def ac_all(it, cur):
+    return [app_commands.Choice(name=char_label(c)[:100], value=k) for k, c in roster.chars.items() if cur in char_label(c)][:25]
+
+
+async def ac_here(it, cur):
+    return [app_commands.Choice(name=char_label(c)[:100], value=c.key) for c in active(store.channel(it.channel_id)) if cur in char_label(c)][:25]
+
+
+@grp.command(name='목록', description='쓸 수 있는 캐릭터와 이 채널에 있는 캐릭터')
+async def cmd_list(it: discord.Interaction):
+    if not is_owner(it):
+        return await deny(it)
+    here = {c.key for c in active(store.channel(it.channel_id))}
+    conf = store.channel(it.channel_id) or {}
+    lines = [('● ' if k in here else '○ ') + char_label(c) for k, c in roster.chars.items()]
+    await it.response.send_message('\n'.join(lines or ['(불러온 캐릭터 없음)']) +
+                                   f"\n\n● = 이 채널에 있음 · 기억 쓰기: {MEM_MODES.get(conf.get('mem') or 'summary')}", ephemeral=True)
+
+
+@grp.command(name='넣기', description='이 채널에 캐릭터 넣기')
+@app_commands.rename(key='캐릭터')
+@app_commands.autocomplete(key=ac_all)
+async def cmd_add(it: discord.Interaction, key: str):
+    if not is_owner(it):
+        return await deny(it)
+    if key not in roster.chars:
+        return await it.response.send_message('그런 캐릭터가 없어요. 목록에서 골라 주세요.', ephemeral=True)
+    conf = store.channel(it.channel_id) or {}
+    store.set_chars(it.channel_id, list(conf.get('chars') or []) + [key])
+    mem = store.d['mem'].setdefault(str(it.channel_id), {'list': [], 'upto': 0})
+    if not mem['upto']:                               # 기억 정리는 지금부터의 대화만
+        mem['upto'] = discord.utils.time_snowflake(discord.utils.utcnow())
+        store.save()
+    await it.response.send_message(f'{char_label(roster.chars[key])} 넣었어요.', ephemeral=True)
+
+
+@grp.command(name='빼기', description='이 채널에서 캐릭터 빼기')
+@app_commands.rename(key='캐릭터')
+@app_commands.autocomplete(key=ac_here)
+async def cmd_del(it: discord.Interaction, key: str):
+    if not is_owner(it):
+        return await deny(it)
+    conf = store.channel(it.channel_id) or {}
+    store.set_chars(it.channel_id, [k for k in conf.get('chars') or [] if k != key])
+    await it.response.send_message('뺐어요.', ephemeral=True)
+
+
+tree.add_command(grp)
+
+
+@tree.command(name='기억', description='이 채널에서 캐릭터가 앱 기억을 얼마나 쓸지')
+@app_commands.rename(mode='수준')
+@app_commands.choices(mode=[app_commands.Choice(name=v, value=k) for k, v in MEM_MODES.items()])
+async def cmd_mem(it: discord.Interaction, mode: app_commands.Choice[str]):
+    if not is_owner(it):
+        return await deny(it)
+    store.set_mem(it.channel_id, mode.value)
+    await it.response.send_message(f'기억 쓰기: {mode.name}', ephemeral=True)
+
+
+@tree.command(name='사용량', description='오늘 AI 호출 횟수')
+async def cmd_use(it: discord.Interaction):
+    if not is_owner(it):
+        return await deny(it)
+    u = store.d['usage'].get(today()) or {}
+    await it.response.send_message(f"오늘 {u.get('n', 0)} / {DAILY_MAX}번 · 입력 {u.get('in', 0):,} · 출력 {u.get('out', 0):,} · "
+                                   f"생각 {u.get('think', 0):,} 토큰 · 실패 {u.get('fail', 0)}", ephemeral=True)
+
+
+@tree.error
+async def on_cmd_error(it, err):
+    log.warning('[명령 오류] %s', type(err).__name__)
+
+
+# ---------------------------------------------------------------- 주기 작업
+async def refresh_loop():
+    while True:
+        await asyncio.sleep(REFRESH_EVERY)
+        try:
+            await asyncio.to_thread(roster.refresh)
+        except (SystemExit, Exception) as e:
+            warn('캐릭터 새로 못 불러옴', e)
+
+
+def gh(token, method, url, body=None):
+    req = urllib.request.Request(url, method=method, data=json.dumps(body).encode() if body else None,
+                                 headers={'Authorization': 'Bearer ' + token, 'Accept': 'application/vnd.github+json',
+                                          'User-Agent': 'discord-bot', 'Content-Type': 'application/json'})
+    with urllib.request.urlopen(req, timeout=30) as r:
+        return json.load(r)
+
+
+def export_once(token):
+    """디스코드 기억 → discord 저장소 data/discord/<앱>-<캐릭터>.json (그 앱의 VAULT_KEY 로 암호화, 앱이 풀 수 있게)"""
+    sent = store.d.setdefault('export_sent', {})
+    n = 0
+    for key, items in list(store.d['export'].items()):
+        c = roster.chars.get(key)
+        h = hashlib.sha1(json.dumps(items, ensure_ascii=False).encode()).hexdigest()
+        if not c or not items or sent.get(key) == h:
+            continue
+        with LOCK:
+            body = c.app.seal({'list': items, 'updated_at': datetime.now(KST).isoformat(timespec='seconds')})
+        p = f'data/discord/{c.app.name}-{c.cid}.json'
+        url = f'https://api.github.com/repos/{EXPORT_REPO}/contents/{p}'
+        try:
+            sha = gh(token, 'GET', url + '?ref=main').get('sha')
+        except urllib.error.HTTPError as e:
+            if e.code != 404:
+                raise
+            sha = None
+        gh(token, 'PUT', url, dict({'message': 'discord memory', 'branch': 'main', 'content': base64.b64encode(body.encode()).decode()},
+                                   **({'sha': sha} if sha else {})))
+        sent[key] = h
+        n += 1
+    if n:
+        store.save()
+        log.info('디스코드 기억 %d개 올림', n)
+
+
+async def export_loop():
+    token = secrets_src.get('github-token', required=False)
+    if not token:
+        log.info('github-token 이 없어서 디스코드 기억은 VM 안에만 둠')
+        return
+    while True:
+        await asyncio.sleep(EXPORT_EVERY)
+        try:
+            await asyncio.to_thread(export_once, token)
+        except Exception as e:
+            warn('디스코드 기억 못 올림', e)
+
+
+@client.event
+async def on_guild_join(g):
+    try:
+        tree.copy_global_to(guild=g)
+        await tree.sync(guild=g)
+    except discord.HTTPException as e:
+        warn('명령 등록 못 함', e)
+
+
+@client.event
+async def on_ready():
+    for g in client.guilds:
+        try:
+            tree.copy_global_to(guild=g)
+            await tree.sync(guild=g)
+        except discord.HTTPException as e:
+            warn('명령 등록 못 함', e)
+    for ch_id, hooks in store.d['hooks'].items():
+        for key, info in hooks.items():
+            HOOK_OWNER[int(info['id'])] = key
+    if not getattr(client, '_loops', False):
+        client._loops = True
+        asyncio.create_task(refresh_loop())
+        asyncio.create_task(export_loop())
+    log.info('디스코드 연결됨 · 서버 %d개', len(client.guilds))
+
+
+def main():
+    global roster, store
+    os.makedirs(STATE_DIR, exist_ok=True)
+    if not OWNER:
+        log.warning('OWNER_DISCORD_ID 가 없어요. 슬래시 명령을 아무도 못 씀')
+    roster = Roster(STATE_DIR)
+    roster.refresh()
+    store = Store(STATE_DIR, roster.apps['t'].ensure_key())
+    for hooks in store.d['hooks'].values():
+        for key, info in hooks.items():
+            HOOK_OWNER[int(info['id'])] = key
+    client.run(secrets_src.get('discord-token'), log_handler=None)
+
+
+if __name__ == '__main__':
+    main()

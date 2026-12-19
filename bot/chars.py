@@ -1,0 +1,304 @@
+"""t · cotalk 의 캐릭터를 그 앱의 ai.py 그대로 불러와서 씀 (프롬프트 · 단체방 규칙 · 이모티콘 · 사진 코드 재사용).
+
+- 두 앱 저장소는 공개라 토큰 없이 필요한 폴더만 받아 옴 (STATE_DIR/apps/<앱>, 저장소에 안 올라감)
+- 앱마다 VAULT_KEY 가 달라도 되게, 불러온 모듈마다 열쇠를 따로 끼움 (_aes 바꿔 끼우기)
+- Vertex 는 VM 서비스 계정 토큰으로 (VERTEX_JSON 필요 없음)
+- 로그에는 오류 종류 · 개수만
+"""
+import base64
+import hashlib
+import importlib.util
+import io
+import json
+import logging
+import os
+import random
+import re
+import subprocess
+import threading
+import time
+from datetime import datetime, timedelta
+from zoneinfo import ZoneInfo
+
+from cryptography.hazmat.primitives.ciphers.aead import AESGCM
+
+from . import secrets_src
+
+log = logging.getLogger('chars')
+LOCK = threading.RLock()            # ai.py 는 전역 변수를 쓰므로 한 번에 하나씩만
+
+APPS = {
+    't': {'url': 'https://github.com/s2ndrome/t', 'secret': 'vault-key-t', 'label': 't'},
+    'cotalk': {'url': 'https://github.com/s2ndrome/cotalk', 'secret': 'vault-key-cotalk', 'label': 'cotalk'},
+}
+# 받아 올 것: 코드 · 설정 · 대화(기억) · 이모티콘 · 프사. 음성 · 공유 · 보관함은 안 받음
+SPARSE = ['/.github/scripts/', '/data/*.json', '/data/chars/', '!/data/chars/*/archive/', '/data/stickers/', '/data/images/']
+
+DC_RULE_FROM = '인스타그램 단체 디엠방이야.'
+DC_RULE_TO = '디스코드 서버의 채널이야 (여러 사람이 같이 쓰는 단체 대화방).'
+OWN_HOW = '{user} 본인이야. 디스코드 채널에서 같이 얘기하고 있어. 평소 {user}를 대하는 그대로.'
+HUMAN_HOW = '디스코드 서버에 같이 있는 사람이야. {user}와는 다른 사람이고, 처음 알게 된 사이처럼 캐릭터 성격대로 대해.'
+CHAR_HOW = '{user}와(과) 친한 다른 캐릭터야 ({app} 쪽). 따로 정해진 관계가 없으니 처음 알게 된 사이처럼, 캐릭터 성격대로 대해.'
+SUM_SP = '너는 대화 기록을 간결하게 정리하는 비서야.'
+
+
+def git(*a, cwd=None):
+    """git 실행 (출력은 안 찍음). 성공 여부만"""
+    r = subprocess.run(['git', *a], cwd=cwd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=600)
+    return r.returncode == 0
+
+
+def sync_repo(name, root):
+    """앱 저장소 최신본 받기 (처음이면 필요한 폴더만 얕게 받음)"""
+    if not os.path.isdir(os.path.join(root, '.git')):
+        os.makedirs(os.path.dirname(root), exist_ok=True)
+        ok = (git('clone', '-q', '--depth', '1', '--filter=blob:none', '--no-checkout', APPS[name]['url'], root) and
+              git('sparse-checkout', 'set', '--no-cone', *SPARSE, cwd=root) and
+              git('checkout', '-q', cwd=root))
+        if not ok:
+            log.warning('[앱 저장소 못 받음] %s', name)
+        return ok
+    ok = git('fetch', '-q', '--depth', '1', 'origin', 'HEAD', cwd=root) and git('reset', '-q', '--hard', 'FETCH_HEAD', cwd=root)
+    if not ok:
+        log.warning('[앱 저장소 새로 못 받음] %s', name)
+    mark = os.path.join(root, '.git', 'last-gc')
+    if ok and (not os.path.exists(mark) or time.time() - os.path.getmtime(mark) > 86400):   # 하루 한 번 옛날 것 지우기 (디스크 아끼기)
+        git('reflog', 'expire', '--expire=now', '--all', cwd=root) and git('gc', '-q', '--prune=now', cwd=root)
+        open(mark, 'w').close()
+    return ok
+
+
+def vertex_patch(orig):
+    """VM 이면 서비스 계정 토큰, 아니면 원래 방식 (VERTEX_JSON 환경변수, 로컬 시험용)"""
+    def vt():
+        if os.environ.get('VERTEX_JSON'):
+            return orig()
+        try:
+            return secrets_src.project(), secrets_src.token()
+        except Exception as e:
+            print(f'[버텍스] VM 서비스 계정 토큰을 못 받았어요 ({type(e).__name__})')
+            return None
+    return vt
+
+
+class Char:
+    """캐릭터 하나 (key 예: t:main, cotalk:cmx8...)"""
+
+    def __init__(self, app, cid, cfg, store):
+        m = app.mod
+        self.app, self.cid = app, cid
+        self.key = f'{app.name}:{cid}'
+        self.name = str(m.C(cfg, 'ai_name') or '캐릭터')[:40]
+        self.real = str(cfg.get('ai_real_name') or '').strip()[:40]
+        self.handle = app.handle_of(cid, store)
+        self.avatar = app.avatar_of(cfg)
+        self.avatar_hash = hashlib.sha1(self.avatar).hexdigest()[:12] if self.avatar else ''
+
+    def called(self, text):
+        """이 캐릭터 이름이 불렸나"""
+        t = re.sub(r'\s+', '', text or '').lower()
+        for n in {self.name, self.real, *(self.real.split() if self.real else [])}:
+            n = re.sub(r'\s+', '', n or '').lower()
+            if len(n) >= 2 and n in t:
+                return True
+        return False
+
+
+class App:
+    def __init__(self, name, state_dir):
+        self.name = name
+        self.root = os.path.join(state_dir, 'apps', name)
+        self.key = None
+        self.mod = None
+
+    # ------------------------------------------------------------ 불러오기
+    def ensure_key(self):
+        if self.key is None:
+            k = ''.join(secrets_src.get(APPS[self.name]['secret']).split())
+            raw = base64.b64decode(k + '=' * (-len(k) % 4))
+            if len(raw) != 32:
+                raise SystemExit(f'{self.name} 열쇠 모양이 틀려요 (앱 설정 화면에서 만든 VAULT_KEY 를 그대로 넣어 주세요).')
+            self.key = AESGCM(raw)
+        return self.key
+
+    def load(self):
+        self.ensure_key()
+        f = os.path.join(self.root, '.github', 'scripts', 'ai.py')
+        spec = importlib.util.spec_from_file_location(f'ai_{self.name}_{int(time.time() * 1000)}', f)
+        m = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(m)
+        aes = self.key
+        m._aes = lambda: aes                                  # 이 앱의 열쇠로 풀고 잠금
+        m.vertex_token = vertex_patch(m.vertex_token)
+        if DC_RULE_FROM in m.GRP_RULE:
+            m.GRP_RULE = m.GRP_RULE.replace(DC_RULE_FROM, DC_RULE_TO)
+        else:
+            log.warning('[단체방 규칙 문구가 바뀜] %s — 원래 문구 그대로 씀', self.name)
+        orig_who = m.sb_who
+        label = APPS[self.name]['label']
+
+        def sb_who(cfg, p):                                   # 디스코드 사람 · 캐릭터 설명
+            dc = p.get('dc')
+            if dc == 'own':
+                return '{user}', OWN_HOW
+            if dc == 'human':
+                return str(p.get('name') or '누군가')[:30], HUMAN_HOW
+            if dc == 'char':
+                if p.get('handle'):
+                    nm, how = orig_who(cfg, p)
+                    if '친구가 만든 캐릭터' not in how:        # 로어북 · 인스타 관계에 있는 캐릭터 → 그 관계대로
+                        return nm, how
+                return str(p.get('name') or '캐릭터')[:30], CHAR_HOW.replace('{app}', p.get('app') or '')
+            return orig_who(cfg, p)
+        m.sb_who = sb_who
+        self.mod = m
+
+    def ids(self):
+        m = self.mod
+        return m.char_ids() if hasattr(m, 'char_ids') else ['main']
+
+    def ctx(self, cid):
+        """이 캐릭터의 설정 · 대화 파일 (앱이 실행할 때와 같은 준비)"""
+        m = self.mod
+        if hasattr(m, 'use_char'):
+            m.use_char(cid)
+        cfg = m.load(m.CONFIG, None) or {}
+        try:
+            m.TZ = ZoneInfo(m.C(cfg, 'timezone'))
+            lvl = m.SAFETY_LEVEL.get(str(cfg.get('safety') or 'off'), 'OFF')
+            for x in m.SAFETY:
+                x['threshold'] = lvl
+        except Exception:
+            pass
+        m.VERTEX['first'] = m.C(cfg, 'provider') != 'studio'
+        m.VERTEX['only'] = m.C(cfg, 'provider') == 'vertex_only'
+        m.VERTEX['location'] = str(m.C(cfg, 'vertex_location')).strip()
+        m.SPENT.clear()
+        return cfg, m.load_store()
+
+    def handle_of(self, cid, store):
+        try:
+            fp = (self.mod.load('data/feed.json', None) or {}).get('feed_prof') or {}
+            h = (fp.get(cid) or {}).get('handle')
+        except Exception:
+            h = None
+        h = h or ((store.get('feed_prof') or {}).get('ai') or {}).get('handle')
+        return str(h or '').lstrip('@').lower()
+
+    def avatar_of(self, cfg):
+        """앱 프사 → 256px PNG (웹훅 프사로)"""
+        p = cfg.get('ai_photo')
+        if not (isinstance(p, str) and p.startswith('data/') and '..' not in p):
+            return b''
+        try:
+            with open(os.path.join(self.root, p), encoding='utf-8') as f:
+                raw = self.mod.unseal(f.read())
+            from PIL import Image
+            im = Image.open(io.BytesIO(raw)).convert('RGBA')
+            im.thumbnail((256, 256))
+            b = io.BytesIO()
+            im.save(b, 'PNG', optimize=True)
+            return b.getvalue()
+        except Exception as e:
+            log.warning('[프사 못 읽음] %s', type(e).__name__)
+            return b''
+
+    def seal(self, obj):
+        return self.mod.seal(json.dumps(obj, ensure_ascii=False).encode())
+
+    def unseal(self, text):
+        return json.loads(self.mod.unseal(text).decode())
+
+    # ------------------------------------------------------------ 말하기
+    def speak(self, cid, ms, info, thread, mem_mode, extra_short, scan):
+        """sb_grp_write 그대로 → [('text', 글) | ('sticker', png) | ('photo', jpg)], 사용량"""
+        m = self.mod
+        cfg, store = self.ctx(cid)
+        st = dict(store)
+        if mem_mode == 'none':                           # 앱 기억 안 씀
+            st['memory'], st['short'] = {'summary': '', 'upto': ''}, []
+        elif mem_mode != 'full':                         # 요약만: 장기 기억만 (최근 일 자세한 건 빼고)
+            st['short'] = []
+        st['short'] = list(st.get('short') or []) + list(extra_short)      # 이 채널의 디스코드 기억
+        st['view'] = [{'text': t} for t in scan]         # 로어북 키워드는 디스코드 대화에서 찾음
+        m.USAGE.clear()
+        msgs = m.sb_grp_write(cfg, st, ms, info, thread)
+        out, pic_left = [], 1
+        for x in msgs:
+            s = x.strip()
+            pm, sm = m.PHOTO.fullmatch(s), m.STK.fullmatch(s)
+            if pm:                                       # 사진 (앱에서 카톡 사진을 켠 캐릭터만, 한 번에 1장)
+                if pic_left <= 0 or not m.C(cfg, 'chat_img'):
+                    continue
+                pic_left -= 1
+                b = m.dm_pic(cfg, pm.group(1).strip())
+                if b:
+                    out.append(('photo', base64.b64decode(b)))
+            elif sm:                                     # 이모티콘 → 그림으로
+                b = m.sticker_b64(sm.group(1))
+                if b:
+                    out.append(('sticker', base64.b64decode(b)))
+            elif s and not m.grp_dup(s, [v for k, v in out if k == 'text']):      # 한 차례 안에서도 같은 말 반복 안 함
+                out.append(('text', s[:1900]))
+        use = list(m.USAGE)
+        m.USAGE.clear()
+        return out, use
+
+    def summarize(self, cid, ch_name, lines):
+        """디스코드 대화 한 구간 요약 (앱의 make_memory 와 같은 식)"""
+        m = self.mod
+        cfg, _ = self.ctx(cid)
+        u = str(m.C(cfg, 'user_name'))
+        lines = [x.replace('{user}', u) for x in lines]
+        prompt = (f"아래는 디스코드 서버의 #{ch_name} 채널에서 여러 사람과 캐릭터가 나눈 대화의 한 구간이야. 이 구간에 있었던 일을 600자 안쪽으로 요약해 줘.\n"
+                  f"- 무슨 일이 있었는지, 누가 누구인지 · 어떤 사이인지, 새로 알게 된 것, 약속 · 앞으로 있을 일(날짜 포함), 감정 · 관계의 변화 위주.\n"
+                  "- 짧은 문장 목록으로, 대화에 실제로 나온 것만. 지어내지 마. 노골적인 표현은 쓰지 마.\n\n"
+                  "# 대화\n" + '\n'.join(lines[-300:]))
+        m.USAGE.clear()
+        text, _ = m.gemini(m.models(cfg, 'light'), SUM_SP, prompt, temperature=0.3, think_level='low')
+        use = list(m.USAGE)
+        m.USAGE.clear()
+        return m.sfw(text.strip()), use
+
+
+class Roster:
+    """모든 앱 · 캐릭터. 5분마다 앱 저장소를 새로 받고 다시 불러옴"""
+
+    def __init__(self, state_dir):
+        self.state_dir = state_dir
+        self.apps = {n: App(n, state_dir) for n in APPS}
+        self.chars = {}
+        self.only = {
+            't': [x.strip() for x in (os.environ.get('T_ONLY') or '').split(',') if x.strip()],
+            'cotalk': [x.strip() for x in (os.environ.get('COTALK_ONLY', '코드,이동하')).split(',') if x.strip()],
+        }
+
+    def allowed(self, app, c):
+        want = self.only.get(app)
+        if not want:
+            return True
+        return any(w in (c.name, c.real) or (c.real and w in c.real.split()) for w in want)
+
+    def refresh(self):
+        """앱 저장소 새로 받기 → 모듈 다시 불러오기 → 캐릭터 목록 (실패한 앱은 예전 것 유지)"""
+        for n, a in self.apps.items():
+            sync_repo(n, a.root)
+        with LOCK:
+            chars = {}
+            for n, a in self.apps.items():
+                try:
+                    a.load()
+                    for cid in a.ids():
+                        cfg, store = a.ctx(cid)
+                        if not cfg:
+                            continue
+                        c = Char(a, cid, cfg, store)
+                        if self.allowed(n, c):
+                            chars[c.key] = c
+                except SystemExit:
+                    raise
+                except Exception as e:
+                    log.warning('[앱 못 불러옴] %s %s', n, type(e).__name__)
+                    chars.update({k: v for k, v in self.chars.items() if k.startswith(n + ':')})
+            self.chars = chars
+        log.info('캐릭터 %d명 준비', len(self.chars))

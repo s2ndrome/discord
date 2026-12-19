@@ -1,0 +1,110 @@
+# t · cotalk 캐릭터 디스코드 봇
+
+t 의 캐릭터와 cotalk 의 **코드(이동하)** 가 디스코드 채널에서 앱의 단체 디엠방 규칙 그대로 대화하는 봇.
+Google Cloud 의 작은 VM(e2-micro, 항상 무료 등급)에서 24시간 돌림. GitHub Actions 는 안 씀.
+
+## ■ 어떻게 돌아가나
+
+- 봇이 t · cotalk 공개 저장소에서 `.github/scripts/ai.py` 와 암호화된 `data/` 를 받아 와 (5분마다 새로), 그 `ai.py` 를 그대로 불러서 씀
+  - 단체방 함수 `sb_grp_write` 그대로: `GRP_RULE` · `sfw` (설정의 NSFW 지침 빼기 + 간접 서술 규칙) · `grp_dup` (비슷한 말 버리기) · 메시지 1~8개 랜덤 (적은 개수가 더 자주) · 이모티콘 · 사진
+  - 바꾸는 건 `GRP_RULE` 첫 줄 "인스타그램 단체 디엠방" → "디스코드 서버의 채널" 하나뿐 (실행 중에만, 앱 코드는 안 건드림)
+  - 앱마다 `VAULT_KEY` 가 달라도 됨 (모듈마다 열쇠를 따로 끼움)
+- 사람이 말하면 6초쯤 기다렸다가 (연달아 쓰는 것 기다림) 답함. 이름이 불린 캐릭터는 꼭, 나머지는 확률로
+- 캐릭터끼리도 받아침. 사람 말 없이 캐릭터 메시지가 8개(`GRP_BOT_MAX`) 쌓이면 쉼
+- 캐릭터마다 웹훅 하나 → 디스코드에서 캐릭터 이름 · 앱 프사로 보임
+- 이모티콘은 그림으로 보내고, 다른 캐릭터가 보낸 이모티콘은 "그림 이모티콘, 실제 사진 아님"으로 읽음
+- 사진은 앱에서 카톡 사진(`chat_img`)을 켠 캐릭터만, 한 차례에 1장
+- AI 는 각 캐릭터 설정의 `light` 모델 (앱 단체방과 같음). Vertex 는 VM 서비스 계정으로 접속 (VERTEX_JSON 필요 없음)
+- 봇의 `@everyone` · 멘션은 전부 꺼 둠
+
+## ■ 기억
+
+| | 내용 |
+|---|---|
+| 앱 기억 → 디스코드 | 채널마다 `/기억` 으로 고름. **요약만**(기본, 장기 기억만) · 전부(장기 + 최근 일) · 안 씀. 디스코드는 다른 사람도 보니까 기본은 "요약만" |
+| 디스코드 안 기억 | 최근 대화는 매번 디스코드에서 다시 읽음. 정리 안 된 대화가 60개 넘으면 앞부분을 요약해 채널 기억으로 (VM 디스크에 암호화) |
+| 디스코드 → 앱 기억 | 위 요약을 캐릭터마다 그 앱의 `VAULT_KEY` 로 암호화해서 이 저장소 `data/discord/<앱>-<캐릭터>.json` 에 1시간마다 올림 (`github-token` 비밀을 넣었을 때만). 앱이 이걸 읽어 기억에 합치려면 t · cotalk 의 `make_memory` 에 몇 줄 더해야 함 (아직 안 함) |
+
+`data/discord/*.json` 모양 (복호화하면): `{"list": [{"from", "upto", "ch", "summary", "at"}], "updated_at"}` — 앱의 단기 기억 한 칸과 같은 모양.
+
+## ■ 처음 설정 (한 번만)
+
+### 1. 디스코드 봇 만들기
+
+1. https://discord.com/developers/applications → **New Application** (이름 아무거나)
+2. 왼쪽 **Bot** → **Reset Token** → 나온 토큰을 복사해서 **바로 3번의 Secret Manager 값 칸에만** 붙여 넣기 (채팅 · 메모장 · 코드에 두지 말 것)
+3. 같은 화면 아래 **Privileged Gateway Intents** 에서 **MESSAGE CONTENT INTENT** 켜기 → Save
+4. 왼쪽 **OAuth2 → URL Generator**
+   - Scopes: `bot`, `applications.commands`
+   - Bot Permissions: View Channels · Send Messages · Send Messages in Threads · Read Message History · Manage Webhooks · Attach Files
+   - 맨 아래 나온 주소로 들어가서 내 서버에 초대
+5. 내 디스코드 ID: 디스코드 설정 → 고급 → **개발자 모드** 켜기 → 내 프로필 오른쪽 클릭 → **ID 복사** (비밀 아님, 4번에서 씀)
+
+### 2. Google Cloud VM 만들기 (Vertex 쓰는 그 프로젝트에서)
+
+1. **IAM 및 관리자 → 서비스 계정 → 서비스 계정 만들기**: 이름 `cotalk-discord-bot`, 역할 두 개
+   - `Vertex AI 사용자`
+   - `Secret Manager 보안 비밀 접근자`
+2. **Compute Engine → VM 인스턴스 → 인스턴스 만들기**
+   - 리전: `us-west1` · `us-central1` · `us-east1` 중 하나 (이 세 곳만 항상 무료)
+   - 머신: **e2-micro**
+   - 부팅 디스크: **Ubuntu 24.04 LTS**, 표준 영구 디스크, 30GB 이하
+   - 보안 → 서비스 계정: 1번에서 만든 `cotalk-discord-bot`, 액세스 범위: **모든 Cloud API에 대한 전체 액세스 허용**
+   - 방화벽(HTTP · HTTPS 허용)은 안 켜도 됨 (봇은 밖으로만 접속)
+3. **결제 → 예산 및 알림**에서 월 1~2달러 예산 알림을 걸어 두기 (무료 범위를 넘으면 메일이 옴)
+
+### 3. 비밀 넣기 (Secret Manager)
+
+**보안 → Secret Manager** (처음이면 API 사용 설정) → **보안 비밀 만들기** 를 이름별로. 값은 "보안 비밀 값" 칸에 붙여 넣기.
+
+| 이름 (정확히) | 값 |
+|---|---|
+| `discord-token` | 1번에서 받은 봇 토큰 |
+| `vault-key-t` | t 앱 설정 화면에서 만든 열쇠 (t 저장소 Secret `VAULT_KEY` 에 넣었던 것과 같은 값) |
+| `vault-key-cotalk` | cotalk 앱 설정 화면에서 만든 열쇠 (cotalk 저장소 Secret `VAULT_KEY` 와 같은 값) |
+| `github-token` (선택) | 디스코드 기억을 이 저장소에 올릴 때만. GitHub → Settings → Developer settings → Fine-grained tokens → Only select repositories: `s2ndrome/discord`, Permissions → Contents: Read and write |
+
+GitHub Secrets 에 넣은 값은 다시 볼 수 없으니, 처음 만든 곳(앱 설정 화면)에서 다시 복사해야 함.
+
+### 4. VM 에 설치
+
+VM 목록에서 **SSH** 버튼 (브라우저 창이 열림) →
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/s2ndrome/discord/main/deploy/setup.sh -o setup.sh
+sudo bash setup.sh
+sudo nano /etc/cotalk-discord.env      # OWNER_DISCORD_ID= 뒤에 1-5 의 내 ID (Ctrl+O 저장, Ctrl+X 나가기)
+sudo systemctl restart cotalk-discord
+sudo systemctl status cotalk-discord   # active (running) 이면 됨
+```
+
+로그 보기: `sudo journalctl -u cotalk-discord -n 50` (오류 종류 · 개수만 찍힘)
+
+코드는 1시간마다 이 저장소 main 에서 새로 받아서, 바뀌었으면 알아서 다시 시작함.
+
+### 5. 디스코드에서 쓰기 (나만 쓸 수 있음)
+
+| 명령 | 하는 일 |
+|---|---|
+| `/캐릭터 목록` | 불러온 캐릭터와 이 채널에 있는 캐릭터 |
+| `/캐릭터 넣기` | 이 채널에 캐릭터 넣기 (t · cotalk 캐릭터를 같이 넣어도 됨) |
+| `/캐릭터 빼기` | 빼기 |
+| `/기억` | 이 채널에서 앱 기억을 얼마나 쓸지 |
+| `/사용량` | 오늘 AI 호출 횟수 · 토큰 |
+
+스레드는 따로 정하지 않으면 부모 채널 설정을 따름.
+
+## ■ 비용
+
+| 항목 | 비용 |
+|---|---|
+| VM (e2-micro, 위 세 리전, 30GB 표준 디스크) | 항상 무료 등급 안이면 0원. 외부 IP 요금이 붙을 수 있으니 첫 주에 결제 보고서 확인 |
+| Secret Manager | 비밀 4개 · 읽기 몇 번 → 무료 범위 |
+| GitHub Actions | 0분 (안 씀) |
+| Vertex AI | 답 한 번 = 앱 단체방에서 한 번 말하는 것과 같음. Flash 급 모델이면 대략 1번에 5~15원. 하루 최대 `DAILY_MAX`(기본 150)번에서 멈춤 |
+
+## ■ 지키는 것
+
+- 비밀은 Secret Manager 에만. 코드 · 로그 · 파일에 안 남김
+- 로그에는 오류 종류 · 개수만 (대화 · 채널 이름 · 토큰 없음)
+- 저장소에 올리는 건 암호화된 것만 (`ENC1.` 형식). 받아 온 앱 데이터는 VM 의 `/var/lib/cotalk-discord` 에만 (주인만 읽기)
