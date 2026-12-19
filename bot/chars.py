@@ -117,6 +117,27 @@ def json_token(app, raw):
     return sa['project_id'], tok
 
 
+def cred_info(app):
+    """이 앱이 지금 쓰는 구글 AI 계정 (비밀 값은 빼고 프로젝트 · 계정 이름만)"""
+    cr = app_creds(app)
+    out = []
+    if cr['json']:
+        try:
+            sa = json.loads(cr['json'])
+            out.append(f"버텍스 전용 JSON · 프로젝트 {sa.get('project_id')} · {sa.get('client_email')}")
+        except Exception:
+            out.append('버텍스 전용 JSON (내용을 못 읽음)')
+    if cr['keys']:
+        out.append(f"AI Studio 키 {len(cr['keys'])}개 (끝자리 " + ', '.join('…' + k[-4:] for k in cr['keys']) + ')')
+    if not out:
+        try:
+            email = secrets_src._meta('instance/service-accounts/default/email')
+            out.append(f'버텍스 VM 계정 · 프로젝트 {secrets_src.project()} · {email}')
+        except Exception:
+            out.append('버텍스 VM 계정 (정보를 못 읽음)' if not os.environ.get('VERTEX_JSON') else '버텍스 VERTEX_JSON 환경변수')
+    return ' + '.join(out)
+
+
 def vertex_patch(orig, app):
     """버텍스 접속: 앱 전용 키(vertex-json-<앱>)가 있으면 그걸로. 앱 전용 키가 하나라도 있으면 VM 계정은 안 씀.
     없으면 VM 서비스 계정 토큰 (로컬 시험 땐 VERTEX_JSON 환경변수)"""

@@ -27,7 +27,7 @@ import discord
 from discord import app_commands
 
 from . import secrets_src
-from .chars import LOCK, Roster
+from .chars import LOCK, Roster, cred_info
 from .store import MEM_MODES, Store
 
 logging.basicConfig(level=logging.INFO, format='%(asctime)s %(levelname)s %(message)s')
@@ -774,13 +774,19 @@ async def cmd_mem_view(it: discord.Interaction):
 async def cmd_use(it: discord.Interaction):
     if not is_owner(it):
         return await deny(it)
+    await it.response.defer(ephemeral=True)          # 계정 정보 읽는 데 몇 초 걸릴 수 있음
     u = store.d['usage'].get(today()) or {}
     ms = sorted((u.get('models') or {}).items(), key=lambda x: -x[1])
     mline = '\n'.join(f'· {m}: {n}번' for m, n in ms) or '· (아직 없음)'
+    try:
+        creds = await asyncio.to_thread(lambda: '\n'.join(f'· {n}: {cred_info(n)}' for n in roster.apps))
+    except Exception as e:
+        creds = f'· (못 읽음: {type(e).__name__})'
     setl = '\n'.join(f"· {dname(roster.chars[k])}: {', '.join(v)}" for k, v in (store.d.get('dc_models') or {}).items() if k in roster.chars)
-    await it.response.send_message(f"오늘 {u.get('n', 0)} / {DAILY_MAX}번 · 입력 {u.get('in', 0):,} · 출력 {u.get('out', 0):,} · "
+    await it.followup.send(f"오늘 {u.get('n', 0)} / {DAILY_MAX}번 · 입력 {u.get('in', 0):,} · 출력 {u.get('out', 0):,} · "
                                    f"생각 {u.get('think', 0):,} 토큰 · 실패 {u.get('fail', 0)}\n\n모델별 (성공한 호출)\n{mline}"
-                                   + (f"\n\n디스코드 전용 모델\n{setl}" if setl else '\n\n디스코드 전용 모델: 없음 (앱 설정 그대로)'), ephemeral=True)
+                                   + (f"\n\n디스코드 전용 모델\n{setl}" if setl else '\n\n디스코드 전용 모델: 없음 (앱 설정 그대로)')
+                                   + f"\n\n구글 AI 계정 (앱마다)\n{creds}", ephemeral=True)
 
 
 @tree.error
