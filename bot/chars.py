@@ -169,6 +169,9 @@ class App:
                 return str(p.get('name') or '캐릭터')[:30], CHAR_HOW.replace('{app}', p.get('app') or '')
             return orig_who(cfg, p)
         m.sb_who = sb_who
+        m.sticker_rule = lambda: ''                       # 디스코드에선 앱 이모티콘 안 씀
+        if hasattr(m, 'discord_lines'):                     # 앱이 읽는 디스코드 기억 → 봇은 이미 직접 넣으니 안 읽음
+            m.discord_lines = lambda after='': []
         self.mod = m
 
     def ids(self):
@@ -229,7 +232,7 @@ class App:
 
     # ------------------------------------------------------------ 말하기
     def speak(self, cid, ms, info, thread, mem_mode, extra_short, scan, dc_name='', dc_models=None):
-        """sb_grp_write 그대로 → [('text', 글) | ('sticker', png) | ('photo', jpg)], 사용량"""
+        """sb_grp_write 그대로 → [('text', 글) | ('photo', jpg)], 사용량"""
         m = self.mod
         cfg, store = self.ctx(cid)
         if dc_name:                                      # 디스코드에서 쓰는 이름 (앱 설정은 안 바뀜)
@@ -255,10 +258,8 @@ class App:
                 b = m.dm_pic(cfg, pm.group(1).strip())
                 if b:
                     out.append(('photo', base64.b64decode(b)))
-            elif sm:                                     # 이모티콘 → 그림으로
-                b = m.sticker_b64(sm.group(1))
-                if b:
-                    out.append(('sticker', base64.b64decode(b)))
+            elif sm:                                     # 앱 이모티콘은 디스코드에선 안 보냄
+                continue
             elif s and not m.grp_dup(s, [v for k, v in out if k == 'text']):      # 한 차례 안에서도 같은 말 반복 안 함
                 out.append(('text', s[:1900]))
         use = list(m.USAGE)
