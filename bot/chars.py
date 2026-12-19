@@ -41,6 +41,8 @@ HUMAN_HOW = '디스코드 서버에 같이 있는 사람이야. {user}와는 다
 HUMAN_OF_HOW = ('{of}의 주인이야 ({of}이(가) 이 사람을 부르는 이름: {of_user}). {user}와는 다른 사람이야. '
                 '너와는 따로 정해진 관계가 없으니 처음 알게 된 사이처럼, 캐릭터 성격대로 대해.')
 CHAR_OTHER_HOW = '디스코드에 같이 있는 {owner}의 캐릭터야 ({app} 쪽). {user}의 캐릭터가 아니야. 따로 정해진 관계가 없으니 처음 알게 된 사이처럼, 캐릭터 성격대로 대해.'
+PIC_NOTE = ("\n\n# 사진\n대화 속 '(사진 N번 · 첨부)' 는 사람이 디스코드에 올린 실제 사진이야. 사진 {n}장을 첨부했어 (순서대로 1번부터). "
+            "직접 보고 무엇이 찍혔는지 알아본 뒤 그 내용에 맞게 반응해. 안 보이는 걸 지어내지는 마.")
 CHAR_HOW = '{user}와(과) 친한 다른 캐릭터야 ({app} 쪽). 따로 정해진 관계가 없으니 처음 알게 된 사이처럼, 캐릭터 성격대로 대해.'
 SUM_SP = '너는 대화 기록을 간결하게 정리하는 비서야.'
 
@@ -231,7 +233,7 @@ class App:
         return json.loads(self.mod.unseal(text).decode())
 
     # ------------------------------------------------------------ 말하기
-    def speak(self, cid, ms, info, thread, mem_mode, extra_short, scan, dc_name='', dc_models=None):
+    def speak(self, cid, ms, info, thread, mem_mode, extra_short, scan, dc_name='', dc_models=None, pics=()):
         """sb_grp_write 그대로 → [('text', 글) | ('photo', jpg)], 사용량"""
         m = self.mod
         cfg, store = self.ctx(cid)
@@ -246,7 +248,16 @@ class App:
         st['short'] = list(st.get('short') or []) + list(extra_short)      # 이 채널의 디스코드 기억
         st['view'] = [{'text': t} for t in scan]         # 로어북 키워드는 디스코드 대화에서 찾음
         m.USAGE.clear()
-        msgs = m.sb_grp_write(cfg, st, ms, info, thread)
+        gem = m.gemini
+        if pics:                                         # 사람이 올린 사진: 앱 디엠처럼 직접 보여 줌
+            def with_pics(model_list, system, prompt, *a, **k):
+                k['images'] = list(k.get('images') or []) + list(pics)
+                return gem(model_list, system, prompt + PIC_NOTE.format(n=len(pics)), *a, **k)
+            m.gemini = with_pics
+        try:
+            msgs = m.sb_grp_write(cfg, st, ms, info, thread)
+        finally:
+            m.gemini = gem
         out, pic_left = [], 1
         for x in msgs:
             s = x.strip()

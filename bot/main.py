@@ -9,6 +9,7 @@
 """
 import asyncio
 import base64
+import contextlib
 import hashlib
 import io
 import json
@@ -54,6 +55,10 @@ tree = app_commands.CommandTree(client)
 roster: Roster = None
 store: Store = None
 HOOK_OWNER = {}          # 웹훅 id → 캐릭터 key
+BOT_OWNER = {}           # 캐릭터 전용 봇의 user id → 캐릭터 key
+CHAR_BOTS = {}           # 캐릭터 key → 그 캐릭터 전용 봇 (discord.Client). 없으면 웹훅으로
+BOT_TRIED = {}           # 캐릭터 key → 전용 봇 토큰을 마지막으로 찾아본 때
+PIC_MAX, PIC_PX = 3, 1024     # 한 번에 AI 에게 보여 줄 사진 수 · 긴 변 크기
 HOOKS = {}               # (채널 id, 캐릭터 key) → Webhook
 CH = {}                  # 채널 id → 진행 상태
 NOTED = set()
@@ -88,10 +93,11 @@ def entry(msg):
     """디스코드 메시지 → sb_grp_write 가 읽는 모양"""
     if msg.type not in (discord.MessageType.default, discord.MessageType.reply):
         return None
-    key = HOOK_OWNER.get(msg.webhook_id) if msg.webhook_id else None
+    key = HOOK_OWNER.get(msg.webhook_id) if msg.webhook_id else BOT_OWNER.get(msg.author.id)
     if not key and (msg.author.bot or msg.webhook_id):
         return None                                   # 다른 봇 · 다른 웹훅은 무시
     text, lid = (msg.clean_content or '').strip(), ''
+    raw, imgs, call = text, [], []
     if key:
         if msg.attachments and msg.attachments[0].filename.startswith('stk'):
             text, lid = '', 'stk' + str(msg.id)       # 캐릭터가 보낸 이모티콘 (실제 사진 아님)
@@ -100,11 +106,19 @@ def entry(msg):
             lid = 'stk' + str(msg.id)                 # 디스코드 스티커 = 그림 이모티콘
         elif msg.stickers:
             text += ' (그림 이모티콘도 보냄)'
+        imgs = [a for a in msg.attachments if (a.content_type or '').startswith('image/') and a.size < 15_000_000]
         if msg.attachments and text:
             text += ' (사진도 보냄)'
+        call = [BOT_OWNER[u.id] for u in msg.mentions if u.id in BOT_OWNER]       # @캐릭터봇 멘션
+        r = msg.reference.resolved if msg.reference else None
+        if isinstance(r, discord.Message):                                          # 캐릭터 말에 답장 = 그 캐릭터 부름
+            k = HOOK_OWNER.get(r.webhook_id) if r.webhook_id else BOT_OWNER.get(r.author.id)
+            if k:
+                call.append(k)
     uid = str(msg.author.id)
     return {'id': msg.id, 'from_acc': f'c:{key}' if key else f'u:{uid}', 'text': text[:1500], 'lid': lid, 'bot': bool(key),
-            'at': msg.created_at, 'name': getattr(msg.author, 'display_name', '') or msg.author.name, 'uid': uid}
+            'at': msg.created_at, 'name': getattr(msg.author, 'display_name', '') or msg.author.name, 'uid': uid,
+            'raw': raw[:1500], 'imgs': imgs, 'call': call}
 
 
 async def get_thread(ch, limit=40):
@@ -158,6 +172,15 @@ def dname(c):
     return (store.d.get('names') or {}).get(c.key) or c.name
 
 
+def avatar(c):
+    """디스코드 프사 (/캐릭터 프사 로 정한 것, 없으면 앱 프사) → (PNG, 해시)"""
+    b = (store.d.get('avatars') or {}).get(c.key)
+    if b:
+        raw = base64.b64decode(b)
+        return raw, hashlib.sha1(raw).hexdigest()[:12]
+    return c.avatar, c.avatar_hash
+
+
 def dc_models(c):
     """디스코드에서만 쓸 모델 목록 (없으면 None = 앱 설정 그대로)"""
     return (store.d.get('dc_models') or {}).get(c.key) or None
@@ -190,21 +213,53 @@ async def hook_for(ch, c):
         except (discord.NotFound, discord.Forbidden):
             wh = None
     if wh is None:
-        wh = await parent.create_webhook(name=hook_name(c), avatar=c.avatar or None, reason='캐릭터 대화')
-    elif info.get('av') != c.avatar_hash or info.get('name') != dname(c):
+        wh = await parent.create_webhook(name=hook_name(c), avatar=avatar(c)[0] or None, reason='캐릭터 대화')
+    elif info.get('av') != avatar(c)[1] or info.get('name') != dname(c):
         try:
-            await wh.edit(name=hook_name(c), avatar=c.avatar or None)
+            await wh.edit(name=hook_name(c), avatar=avatar(c)[0] or None)
         except discord.HTTPException as e:
             warn('웹훅 프사 못 바꿈', e)
     HOOKS[k] = wh
     HOOK_OWNER[wh.id] = c.key
-    if saved.get(c.key) != {'id': wh.id, 'av': c.avatar_hash, 'name': dname(c)}:
-        saved[c.key] = {'id': wh.id, 'av': c.avatar_hash, 'name': dname(c)}
+    if saved.get(c.key) != {'id': wh.id, 'av': avatar(c)[1], 'name': dname(c)}:
+        saved[c.key] = {'id': wh.id, 'av': avatar(c)[1], 'name': dname(c)}
         store.save()
     return wh
 
 
+def bot_chan(ch, c):
+    """캐릭터 전용 봇이 이 서버에 있으면 그 봇으로 보낼 채널, 없으면 None (→ 웹훅)"""
+    cb = CHAR_BOTS.get(c.key)
+    if not cb or not cb.is_ready() or not ch.guild or not cb.get_guild(ch.guild.id):
+        return None
+    return cb.get_partial_messageable(ch.id, guild_id=ch.guild.id, type=ch.type)
+
+
+@contextlib.asynccontextmanager
+async def typing(ch, c):
+    """'○○ 님이 입력하고 있어요': 전용 봇이 있으면 그 캐릭터 이름으로"""
+    cm = (bot_chan(ch, c) or ch).typing()
+    try:
+        await cm.__aenter__()
+    except discord.HTTPException:
+        cm = None
+    try:
+        yield
+    finally:
+        if cm:
+            with contextlib.suppress(Exception):
+                await cm.__aexit__(None, None, None)
+
+
 async def send(ch, c, kind, v):
+    bc = bot_chan(ch, c)
+    if bc:
+        file = discord.File(io.BytesIO(v), filename='stk.png' if kind == 'sticker' else 'photo.jpg') if kind != 'text' else None
+        try:
+            await bc.send(content=v if kind == 'text' else None, file=file, allowed_mentions=discord.AllowedMentions.none())
+            return
+        except (discord.Forbidden, discord.NotFound) as e:
+            warn('전용 봇으로 못 보냄 → 웹훅으로', e)
     wh = await hook_for(ch, c)
     kw = {'username': hook_name(c), 'wait': True, 'allowed_mentions': discord.AllowedMentions.none()}
     if isinstance(ch, discord.Thread):
@@ -227,6 +282,37 @@ def over_cap():
     return True
 
 
+def jpeg(raw):
+    from PIL import Image
+    im = Image.open(io.BytesIO(raw))
+    im.seek(0)                                       # 움짤이면 첫 장만
+    im = im.convert('RGB')
+    im.thumbnail((PIC_PX, PIC_PX))
+    b = io.BytesIO()
+    im.save(b, 'JPEG', quality=85)
+    return base64.b64encode(b.getvalue()).decode()
+
+
+async def pics_for(thread, c):
+    """이 캐릭터가 마지막으로 말한 뒤 사람이 올린 사진 (최근 PIC_MAX장) → AI 에게 직접 보여 줌.
+    대화 줄에는 '(사진 N번 · 첨부)' 로 표시. 사진은 메모리에서만 쓰고 저장 안 함"""
+    k = len(thread)
+    while k and thread[k - 1]['from_acc'] != f'c:{c.key}':
+        k -= 1
+    want = [(d, a) for d in thread[max(k, len(thread) - 24):] for a in d.get('imgs') or []][-PIC_MAX:]
+    pics, label = [], {}
+    for d, a in want:
+        try:
+            pics.append(('image/jpeg', await asyncio.to_thread(jpeg, await a.read())))
+            label.setdefault(id(d), []).append(str(len(pics)))
+        except Exception as e:
+            warn('사진 못 받음', e)
+    for d in thread:
+        if id(d) in label:
+            d['text'] = f"(사진 {', '.join(label[id(d)])}번 · 첨부)" + (' ' + d['raw'] if d.get('raw') else '')
+    return pics
+
+
 async def speak(ch, conf, c):
     """캐릭터 c 가 한 차례 말함 → 보낸 메시지 수"""
     if over_cap():
@@ -236,10 +322,11 @@ async def speak(ch, conf, c):
     info = build_info(ch, chars, thread, c)
     scan = [d['text'] for d in thread[-8:] if d['text']]
     try:
-        async with ch.typing():
+        async with typing(ch, c):
+            pics = await pics_for(thread, c)
             out, use = await asyncio.to_thread(locked, c.app.speak, c.cid, f'c:{c.key}', info, thread,
                                                conf.get('mem') or 'summary', extra_short(ch), scan,
-                                               (store.d.get('names') or {}).get(c.key, ''), dc_models(c))
+                                               (store.d.get('names') or {}).get(c.key, ''), dc_models(c), pics)
     except Exception as e:
         warn('답 못 씀', e)
         return 0
@@ -248,7 +335,7 @@ async def speak(ch, conf, c):
     for i, (kind, v) in enumerate(out):
         if i:
             wait = min(0.8 + (len(v) / 12 if kind == 'text' else 1.5), 6) * random.uniform(0.7, 1.2)
-            async with ch.typing():
+            async with typing(ch, c):
                 await asyncio.sleep(wait)
         try:
             await send(ch, c, kind, v)
@@ -265,15 +352,16 @@ async def round_(ch, st):
     if not chars:
         return
     thread = await get_thread(ch)
-    tail = []
+    tail, calls = [], set()
     for d in reversed(thread):                       # 마지막 캐릭터 말 뒤로 사람이 한 말
         if d['bot']:
             break
         tail.append(d['text'])
+        calls.update(d.get('call') or [])
     if not tail:
         return
     txt = ' '.join(tail)
-    called = [c for c in chars if c.called(txt, dname(c))]
+    called = [c for c in chars if c.key in calls or c.called(txt, dname(c))]
     resp = called or [c for c in chars if random.random() < 0.55] or [random.choice(chars)]
     random.shuffle(resp)
     for i, c in enumerate(resp):
@@ -506,6 +594,48 @@ async def cmd_name(it: discord.Interaction, key: str, name: str = ''):
         names.pop(key, None)
     store.save()
     await it.response.send_message(f'디스코드 이름: {dname(c)} (앱 이름 {c.name} 은 그대로예요)', ephemeral=True)
+    asyncio.create_task(fit_bot(key))
+
+
+def square_png(raw):
+    from PIL import Image, ImageOps
+    im = Image.open(io.BytesIO(raw))
+    im.seek(0)
+    im = ImageOps.fit(im.convert('RGBA'), (256, 256))
+    b = io.BytesIO()
+    im.save(b, 'PNG')
+    return b.getvalue()
+
+
+@grp.command(name='프사', description='디스코드에서만 쓸 캐릭터 프사 (사진을 안 넣으면 앱 프사로)')
+@app_commands.rename(key='캐릭터', pic='사진')
+@app_commands.autocomplete(key=ac_all)
+async def cmd_avatar(it: discord.Interaction, key: str, pic: discord.Attachment = None):
+    if not is_owner(it):
+        return await deny(it)
+    if key not in roster.chars:
+        return await it.response.send_message('그런 캐릭터가 없어요. 목록에서 골라 주세요.', ephemeral=True)
+    c = roster.chars[key]
+    avs = store.d.setdefault('avatars', {})
+    if pic:
+        if not (pic.content_type or '').startswith('image/') or pic.size > 15_000_000:
+            return await it.response.send_message('사진 파일(15MB 이하)만 돼요.', ephemeral=True)
+        await it.response.defer(ephemeral=True)
+        try:
+            png = await asyncio.to_thread(square_png, await pic.read())
+        except Exception as e:
+            warn('프사 못 읽음', e)
+            return await it.followup.send('사진을 못 읽었어요. 다른 사진으로 해 주세요.', ephemeral=True)
+        avs[key] = base64.b64encode(png).decode()
+    else:
+        await it.response.defer(ephemeral=True)
+        avs.pop(key, None)
+    store.save()
+    await fit_bot(key)
+    await it.followup.send(f"{dname(c)} 디스코드 프사: " + ('바꿨어요' if pic else '앱 프사로 돌렸어요') +
+                           ('' if c.key in CHAR_BOTS else ' (다음에 말할 때 보여요)') +
+                           ('\n· 전용 봇 프사는 디스코드가 자주 못 바꾸게 막아서, 연달아 바꾸면 잠깐 뒤에 바뀔 수 있어요' if c.key in CHAR_BOTS else ''),
+                           ephemeral=True)
 
 
 tree.add_command(grp)
@@ -545,6 +675,9 @@ async def refresh_loop():
         await asyncio.sleep(REFRESH_EVERY)
         try:
             await asyncio.to_thread(roster.refresh)
+            await start_char_bots()
+            for key in list(CHAR_BOTS):                  # 프사 · 별명이 바뀌었거나 지난번에 못 바꿨으면 다시
+                await fit_bot(key)
         except (SystemExit, Exception) as e:
             warn('캐릭터 새로 못 불러옴', e)
 
@@ -598,6 +731,80 @@ async def export_loop():
             warn('디스코드 기억 못 올림', e)
 
 
+# ---------------------------------------------------------------- 캐릭터 전용 봇 (있으면 웹훅 대신)
+#   Secret Manager 에 discord-token-<앱> (예: discord-token-t, discord-token-cotalk) 이 있으면 그 캐릭터가 자기 봇으로 말함.
+#   한 앱에서 캐릭터를 여러 개 쓸 땐 discord-token-<앱>-<캐릭터id>. 이 봇들은 메시지를 안 읽어서 권한 있는 인텐트 필요 없음
+def bot_token(c):
+    one = sum(1 for x in roster.chars.values() if x.app.name == c.app.name) == 1
+    for n in [f'discord-token-{c.app.name}-{c.cid}'] + ([f'discord-token-{c.app.name}'] if one else []):
+        v = secrets_src.get(n, required=False)
+        if v:
+            return v
+    return ''
+
+
+async def fit_bot(key):
+    """전용 봇의 프사 = 앱 프사, 서버 별명 = 디스코드 이름"""
+    cb, c = CHAR_BOTS.get(key), roster.chars.get(key)
+    if not cb or not c or not cb.is_ready():
+        return
+    av = store.d.setdefault('bot_av', {})
+    img, h = avatar(c)
+    if img and av.get(key) != h:
+        try:
+            await cb.user.edit(avatar=img)
+            av[key] = h
+            store.save()
+        except discord.HTTPException as e:
+            warn('전용 봇 프사 못 바꿈', e)
+    for g in cb.guilds:
+        if g.me and g.me.nick != dname(c):
+            try:
+                await g.me.edit(nick=dname(c)[:32])
+            except discord.HTTPException as e:
+                warn('전용 봇 별명 못 바꿈', e)
+
+
+async def run_char_bot(key, token):
+    cb = discord.Client(intents=discord.Intents(guilds=True), allowed_mentions=discord.AllowedMentions.none())
+
+    @cb.event
+    async def on_ready():
+        BOT_OWNER[cb.user.id] = key
+        bots = store.d.setdefault('bots', {})
+        if bots.get(str(cb.user.id)) != key:
+            bots[str(cb.user.id)] = key
+            store.save()
+        await fit_bot(key)
+        log.info('캐릭터 전용 봇 연결됨 · 서버 %d개', len(cb.guilds))
+
+    @cb.event
+    async def on_guild_join(g):
+        await fit_bot(key)
+
+    CHAR_BOTS[key] = cb
+    try:
+        await cb.start(token)
+    except Exception as e:
+        warn('캐릭터 전용 봇 못 켬', e)
+    finally:
+        CHAR_BOTS.pop(key, None)
+        with contextlib.suppress(Exception):
+            await cb.close()
+
+
+async def start_char_bots():
+    """아직 전용 봇이 없는 캐릭터의 토큰을 찾아서 켬 (같은 캐릭터는 한 시간에 한 번만 찾아봄)"""
+    now = asyncio.get_running_loop().time()
+    for key, c in list(roster.chars.items()):
+        if key in CHAR_BOTS or now - BOT_TRIED.get(key, -1e9) < 3600:
+            continue
+        BOT_TRIED[key] = now
+        tok = await asyncio.to_thread(bot_token, c)
+        if tok:
+            asyncio.create_task(run_char_bot(key, tok))
+
+
 @client.event
 async def on_guild_join(g):
     try:
@@ -622,6 +829,7 @@ async def on_ready():
         client._loops = True
         asyncio.create_task(refresh_loop())
         asyncio.create_task(export_loop())
+        asyncio.create_task(start_char_bots())
     log.info('디스코드 연결됨 · 서버 %d개', len(client.guilds))
 
 
@@ -636,6 +844,8 @@ def main():
     for hooks in store.d['hooks'].values():
         for key, info in hooks.items():
             HOOK_OWNER[int(info['id'])] = key
+    for uid, key in (store.d.get('bots') or {}).items():          # 예전에 쓴 전용 봇 (다시 켜지기 전 대화 기록도 알아보게)
+        BOT_OWNER[int(uid)] = key
     client.run(secrets_src.get('discord-token'), log_handler=None)
 
 

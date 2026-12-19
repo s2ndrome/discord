@@ -11,8 +11,10 @@ Google Cloud 의 작은 VM(e2-micro, 항상 무료 등급)에서 24시간 돌림
   - 앱마다 `VAULT_KEY` 가 달라도 됨 (모듈마다 열쇠를 따로 끼움)
 - 사람이 말하면 6초쯤 기다렸다가 (연달아 쓰는 것 기다림) 답함. 이름이 불린 캐릭터는 꼭, 나머지는 확률로
 - 캐릭터끼리도 받아침. 사람 말 없이 캐릭터 메시지가 8개(`GRP_BOT_MAX`) 쌓이면 쉼
-- 캐릭터마다 웹훅 하나 → 디스코드에서 캐릭터 이름 · 앱 프사로 보임
-- 이모티콘은 그림으로 보내고, 다른 캐릭터가 보낸 이모티콘은 "그림 이모티콘, 실제 사진 아님"으로 읽음
+- 캐릭터마다 **전용 봇**이 있으면 그 봇으로 말함 (각자 '입력 중' 표시 · @멘션 · 멤버 목록). 없으면 웹훅으로 (이름 · 프사는 보이지만 '입력 중' 은 대표 봇 이름) → 아래 "캐릭터 전용 봇"
+- 디스코드에선 앱 이모티콘을 안 씀. 사람이 보낸 디스코드 스티커는 "그림 이모티콘, 실제 사진 아님"으로 읽음
+- 사람이 올린 사진은 AI 가 직접 봄 (그 캐릭터가 마지막으로 말한 뒤 올라온 것 최근 3장, 1024px 로 줄여서. 저장 안 함)
+- 이름을 부르거나, @전용봇 멘션, 캐릭터 말에 답장하면 그 캐릭터가 꼭 답함
 - 사진은 앱에서 카톡 사진(`chat_img`)을 켠 캐릭터만, 한 차례에 1장
 - AI 는 각 캐릭터 설정의 `light` 모델 (앱 단체방과 같음). Vertex 는 VM 서비스 계정으로 접속 (VERTEX_JSON 필요 없음)
 - 봇의 `@everyone` · 멘션은 전부 꺼 둠
@@ -23,7 +25,7 @@ Google Cloud 의 작은 VM(e2-micro, 항상 무료 등급)에서 24시간 돌림
 |---|---|
 | 앱 기억 → 디스코드 | 채널마다 `/기억` 으로 고름. **요약만**(기본, 장기 기억만) · 전부(장기 + 최근 일) · 안 씀. 디스코드는 다른 사람도 보니까 기본은 "요약만" |
 | 디스코드 안 기억 | 최근 대화는 매번 디스코드에서 다시 읽음. 정리 안 된 대화가 60개 넘으면 앞부분을 요약해 채널 기억으로 (VM 디스크에 암호화) |
-| 디스코드 → 앱 기억 | 위 요약을 캐릭터마다 그 앱의 `VAULT_KEY` 로 암호화해서 이 저장소 `data/discord/<앱>-<캐릭터>.json` 에 1시간마다 올림 (`github-token` 비밀을 넣었을 때만). 앱이 이걸 읽어 기억에 합치려면 t · cotalk 의 `make_memory` 에 몇 줄 더해야 함 (아직 안 함) |
+| 디스코드 → 앱 기억 | 위 요약을 캐릭터마다 그 앱의 `VAULT_KEY` 로 암호화해서 이 저장소 `data/discord/<앱>-<캐릭터>.json` 에 1시간마다 올림 (`github-token` 비밀을 넣었을 때만). t · cotalk 의 `ai.py` 가 이걸 읽어서 기억에 "디스코드에서 있었던 일"로 넣고, 기억 정리 때 장기 기억에 합침 (`discord_lines`) |
 
 `data/discord/*.json` 모양 (복호화하면): `{"list": [{"from", "upto", "ch", "summary", "at"}], "updated_at"}` — 앱의 단기 기억 한 칸과 같은 모양.
 
@@ -62,6 +64,7 @@ Google Cloud 의 작은 VM(e2-micro, 항상 무료 등급)에서 24시간 돌림
 | `discord-token` | 1번에서 받은 봇 토큰 |
 | `vault-key-t` | t 앱 설정 화면에서 만든 열쇠 (t 저장소 Secret `VAULT_KEY` 에 넣었던 것과 같은 값) |
 | `vault-key-cotalk` | cotalk 앱 설정 화면에서 만든 열쇠 (cotalk 저장소 Secret `VAULT_KEY` 와 같은 값) |
+| `discord-token-t` · `discord-token-cotalk` (선택) | 캐릭터 전용 봇 토큰 (아래 "캐릭터 전용 봇") |
 | `github-token` (선택) | 디스코드 기억을 이 저장소에 올릴 때만. GitHub → Settings → Developer settings → Fine-grained tokens → Only select repositories: `s2ndrome/discord`, Permissions → Contents: Read and write |
 
 GitHub Secrets 에 넣은 값은 다시 볼 수 없으니, 처음 만든 곳(앱 설정 화면)에서 다시 복사해야 함.
@@ -89,17 +92,34 @@ sudo systemctl status cotalk-discord   # active (running) 이면 됨
 | `/캐릭터 목록` | 불러온 캐릭터와 이 채널에 있는 캐릭터 |
 | `/캐릭터 넣기` | 이 채널에 캐릭터 넣기 (t · cotalk 캐릭터를 같이 넣어도 됨) |
 | `/캐릭터 빼기` | 빼기 |
+| `/캐릭터 주인` | 이 캐릭터가 주인으로 대할 사람 |
+| `/캐릭터 이름` | 디스코드에서만 쓸 이름 (전용 봇은 서버 별명도 바뀜) |
+| `/캐릭터 프사` | 디스코드에서만 쓸 프사 (사진 첨부. 비우면 앱 프사로) |
+| `/캐릭터 모델` | 디스코드에서만 쓸 모델 |
 | `/기억` | 이 채널에서 앱 기억을 얼마나 쓸지 |
 | `/사용량` | 오늘 AI 호출 횟수 · 토큰 |
 
 스레드는 따로 정하지 않으면 부모 채널 설정을 따름.
+
+### 6. 캐릭터 전용 봇 (선택)
+
+대표 봇(명령 · 읽기 담당)은 그대로 두고, 캐릭터마다 말만 하는 봇을 하나씩 더 만듦.
+
+1. https://discord.com/developers/applications → **New Application** → 이름을 캐릭터 이름으로 (예: `오빠`)
+2. **Bot** → Public Bot 끄기 → **Reset Token** → 토큰을 Secret Manager 에 바로 붙여 넣기 (이름: t 캐릭터는 `discord-token-t`, cotalk 코드는 `discord-token-cotalk`). 인텐트는 아무것도 안 켜도 됨
+3. **General Information** 의 **Application ID** 를 복사 → 아래 주소의 `앱ID` 자리에 넣고 열어서 서버에 초대
+   `https://discord.com/oauth2/authorize?client_id=앱ID&scope=bot&permissions=274945116160`
+   (채널 보기 · 메시지 보내기 · 스레드에 보내기 · 파일 첨부 · 기록 보기 · 별명 바꾸기)
+4. VM SSH 에서 `sudo systemctl restart cotalk-discord` (안 해도 1시간 안에 알아서 켜짐)
+
+프사는 앱 프사(또는 `/캐릭터 프사`)로, 서버 별명은 디스코드 이름으로 봇이 알아서 맞춤.
 
 ## ■ 비용
 
 | 항목 | 비용 |
 |---|---|
 | VM (e2-micro, 위 세 리전, 30GB 표준 디스크) | 항상 무료 등급 안이면 0원. 외부 IP 요금이 붙을 수 있으니 첫 주에 결제 보고서 확인 |
-| Secret Manager | 비밀 4개 · 읽기 몇 번 → 무료 범위 |
+| Secret Manager | 비밀 6개까지 무료 (전용 봇 2개 넣으면 딱 6개) · 읽기 몇 번 → 무료 범위 |
 | GitHub Actions | 0분 (안 씀) |
 | Vertex AI | 답 한 번 = 앱 단체방에서 한 번 말하는 것과 같음. Flash 급 모델이면 대략 1번에 5~15원. 하루 최대 `DAILY_MAX`(기본 150)번에서 멈춤 |
 
