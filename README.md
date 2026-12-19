@@ -105,6 +105,8 @@ sudo systemctl status cotalk-discord   # active (running) 이면 됨
 
 대표 봇(명령 · 읽기 담당)은 그대로 두고, 캐릭터마다 말만 하는 봇을 하나씩 더 만듦.
 
+- **대표 봇을 캐릭터 하나로 쓰기**: `/캐릭터 대표봇` 에서 캐릭터를 고르면 대표 봇이 직접 그 캐릭터로 말함 (프사 · 서버 별명도 그 캐릭터로). 그러면 전용 봇은 나머지 캐릭터 것만 만들면 됨. 별명을 바꾸려면 서버 설정 → 역할 → 대표 봇 역할 → **별명 변경** 권한이 켜져 있어야 함
+
 1. https://discord.com/developers/applications → **New Application** → 이름을 캐릭터 이름으로 (예: `오빠`)
 2. **Bot** → Public Bot 끄기 → **Reset Token** → 토큰을 Secret Manager 에 바로 붙여 넣기 (이름: t 캐릭터는 `discord-token-t`, cotalk 코드는 `discord-token-cotalk`). 인텐트는 아무것도 안 켜도 됨
 3. **General Information** 의 **Application ID** 를 복사 → 아래 주소의 `앱ID` 자리에 넣고 열어서 서버에 초대

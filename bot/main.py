@@ -638,6 +638,33 @@ async def cmd_avatar(it: discord.Interaction, key: str, pic: discord.Attachment 
                            ephemeral=True)
 
 
+@grp.command(name='대표봇', description='이 봇(명령 받는 봇)이 직접 이 캐릭터로 말하기 (프사 · 별명도 그 캐릭터로. 비우면 끔)')
+@app_commands.rename(key='캐릭터')
+@app_commands.autocomplete(key=ac_all)
+async def cmd_main(it: discord.Interaction, key: str = ''):
+    if not is_owner(it):
+        return await deny(it)
+    if key and key not in roster.chars:
+        return await it.response.send_message('그런 캐릭터가 없어요. 목록에서 골라 주세요.', ephemeral=True)
+    await it.response.defer(ephemeral=True)
+    old = store.d.get('main_char') or ''
+    store.d['main_char'] = key
+    store.save()
+    use_main_bot()
+    if key:
+        await fit_bot(key)
+        msg = f'이제 이 봇이 {dname(roster.chars[key])} 로 말해요 (프사 · 서버 별명도 바꿨어요)'
+    else:
+        for g in client.guilds:                        # 별명 원래대로
+            if g.me and g.me.nick:
+                with contextlib.suppress(discord.HTTPException):
+                    await g.me.edit(nick=None)
+        msg = '대표 봇은 이제 캐릭터로 말 안 해요 (그 캐릭터는 웹훅 · 전용 봇으로). 프사는 개발자 포털에서 바꿔 주세요'
+    if old and old != key:
+        BOT_TRIED.pop(old, None)
+    await it.followup.send(msg, ephemeral=True)
+
+
 tree.add_command(grp)
 
 
@@ -750,10 +777,10 @@ async def fit_bot(key):
         return
     av = store.d.setdefault('bot_av', {})
     img, h = avatar(c)
-    if img and av.get(key) != h:
+    if img and av.get(str(cb.user.id)) != h:
         try:
             await cb.user.edit(avatar=img)
-            av[key] = h
+            av[str(cb.user.id)] = h
             store.save()
         except discord.HTTPException as e:
             warn('전용 봇 프사 못 바꿈', e)
@@ -788,16 +815,35 @@ async def run_char_bot(key, token):
     except Exception as e:
         warn('캐릭터 전용 봇 못 켬', e)
     finally:
-        CHAR_BOTS.pop(key, None)
+        if CHAR_BOTS.get(key) is cb:
+            CHAR_BOTS.pop(key, None)
+            use_main_bot()
         with contextlib.suppress(Exception):
             await cb.close()
+
+
+def use_main_bot():
+    """/캐릭터 대표봇 으로 정한 캐릭터는 대표 봇(명령 받는 봇)이 직접 그 캐릭터로 말함 (그 캐릭터 전용 봇이 따로 있으면 그걸 씀)"""
+    key = store.d.get('main_char') or ''
+    for k, cb in list(CHAR_BOTS.items()):
+        if cb is client and k != key:
+            CHAR_BOTS.pop(k)
+    if client.user:
+        BOT_OWNER.pop(client.user.id, None)
+    if key and key in roster.chars and CHAR_BOTS.get(key, client) is client and client.user:
+        CHAR_BOTS[key] = client
+        BOT_OWNER[client.user.id] = key
+        bots = store.d.setdefault('bots', {})
+        if bots.get(str(client.user.id)) != key:
+            bots[str(client.user.id)] = key
+            store.save()
 
 
 async def start_char_bots():
     """아직 전용 봇이 없는 캐릭터의 토큰을 찾아서 켬 (같은 캐릭터는 한 시간에 한 번만 찾아봄)"""
     now = asyncio.get_running_loop().time()
     for key, c in list(roster.chars.items()):
-        if key in CHAR_BOTS or now - BOT_TRIED.get(key, -1e9) < 3600:
+        if (key in CHAR_BOTS and CHAR_BOTS[key] is not client) or now - BOT_TRIED.get(key, -1e9) < 3600:
             continue
         BOT_TRIED[key] = now
         tok = await asyncio.to_thread(bot_token, c)
@@ -830,6 +876,9 @@ async def on_ready():
         asyncio.create_task(refresh_loop())
         asyncio.create_task(export_loop())
         asyncio.create_task(start_char_bots())
+    use_main_bot()
+    if store.d.get('main_char'):
+        asyncio.create_task(fit_bot(store.d['main_char']))
     log.info('디스코드 연결됨 · 서버 %d개', len(client.guilds))
 
 
