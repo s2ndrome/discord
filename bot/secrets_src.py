@@ -13,7 +13,11 @@ NAMES = {                                   # Secret Manager 이름 → 로컬 �
     'discord-token': 'DISCORD_TOKEN',
     'vault-key-t': 'VAULT_KEY_T',
     'vault-key-cotalk': 'VAULT_KEY_COTALK',
-    'github-token': 'GITHUB_TOKEN',         # (선택) 디스코드 기억을 discord 저장소에 암호화해서 올릴 때만
+    'github-token': 'GITHUB_TOKEN',
+    'gemini-key-t': 'GEMINI_KEY_T',         # (선택) 앱마다 따로 쓸 AI Studio 키 (쉼표로 4개까지)
+    'gemini-key-cotalk': 'GEMINI_KEY_COTALK',
+    'vertex-json-t': 'VERTEX_JSON_T',       # (선택) 앱마다 따로 쓸 버텍스 서비스 계정 JSON
+    'vertex-json-cotalk': 'VERTEX_JSON_COTALK',         # (선택) 디스코드 기억을 discord 저장소에 암호화해서 올릴 때만
 }
 _TOK = {}
 

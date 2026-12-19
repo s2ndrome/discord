@@ -17,6 +17,8 @@ import re
 import subprocess
 import threading
 import time
+import urllib.parse
+import urllib.request
 from datetime import datetime, timedelta
 from zoneinfo import ZoneInfo
 
@@ -74,9 +76,60 @@ def sync_repo(name, root):
     return ok
 
 
-def vertex_patch(orig):
-    """VM 이면 서비스 계정 토큰, 아니면 원래 방식 (VERTEX_JSON 환경변수, 로컬 시험용)"""
+APP_CREDS = {}      # 앱 → (읽은 때, {'json': 서비스 계정 JSON, 'keys': [AI Studio 키]})
+JSON_TOK = {}       # 앱 → (프로젝트, 토큰, 만료)
+
+
+def app_creds(app):
+    """앱마다 따로 쓸 구글 AI 키 (Secret Manager: gemini-key-<앱> · vertex-json-<앱>). 10분마다 다시 읽음. 값은 메모리에만"""
+    t, v = APP_CREDS.get(app, (0, None))
+    if v is not None and time.time() - t < 600:
+        return v
+    keys = secrets_src.get(f'gemini-key-{app}', required=False)
+    v = {'json': secrets_src.get(f'vertex-json-{app}', required=False),
+         'keys': list(dict.fromkeys(k for k in re.split(r'[\s,]+', keys) if k))[:4]}
+    APP_CREDS[app] = (time.time(), v)
+    return v
+
+
+def json_token(app, raw):
+    """서비스 계정 JSON → 1시간짜리 토큰 (50분 동안 다시 씀)"""
+    c = JSON_TOK.get(app)
+    if c and c[2] > time.time():
+        return c[0], c[1]
+    from cryptography.hazmat.primitives import hashes, serialization
+    from cryptography.hazmat.primitives.asymmetric import padding
+    sa = json.loads(raw)
+    b64 = lambda b: base64.urlsafe_b64encode(b).rstrip(b'=')
+    t = int(time.time())
+    aud = sa.get('token_uri') or 'https://oauth2.googleapis.com/token'
+    head = b64(json.dumps({'alg': 'RS256', 'typ': 'JWT', 'kid': sa.get('private_key_id', '')}).encode())
+    claim = b64(json.dumps({'iss': sa['client_email'], 'scope': 'https://www.googleapis.com/auth/cloud-platform',
+                            'aud': aud, 'iat': t, 'exp': t + 3600}).encode())
+    pk = serialization.load_pem_private_key(sa['private_key'].encode(), password=None)
+    sig = b64(pk.sign(head + b'.' + claim, padding.PKCS1v15(), hashes.SHA256()))
+    req = urllib.request.Request(aud, method='POST', headers={'Content-Type': 'application/x-www-form-urlencoded'},
+                                 data=urllib.parse.urlencode({'grant_type': 'urn:ietf:params:oauth:grant-type:jwt-bearer',
+                                                              'assertion': (head + b'.' + claim + b'.' + sig).decode()}).encode())
+    with urllib.request.urlopen(req, timeout=30) as r:
+        tok = json.load(r)['access_token']
+    JSON_TOK[app] = (sa['project_id'], tok, time.time() + 3000)
+    return sa['project_id'], tok
+
+
+def vertex_patch(orig, app):
+    """버텍스 접속: 앱 전용 키(vertex-json-<앱>)가 있으면 그걸로. 앱 전용 키가 하나라도 있으면 VM 계정은 안 씀.
+    없으면 VM 서비스 계정 토큰 (로컬 시험 땐 VERTEX_JSON 환경변수)"""
     def vt():
+        cr = app_creds(app)
+        if cr['json']:
+            try:
+                return json_token(app, cr['json'])
+            except Exception as e:
+                print(f'[버텍스] {app} 전용 JSON 키로 접속 못 함 ({type(e).__name__})')
+                return None
+        if cr['keys']:
+            return None                                  # 이 앱은 AI Studio 키만
         if os.environ.get('VERTEX_JSON'):
             return orig()
         try:
@@ -85,6 +138,24 @@ def vertex_patch(orig):
             print(f'[버텍스] VM 서비스 계정 토큰을 못 받았어요 ({type(e).__name__})')
             return None
     return vt
+
+
+def keys_patch(m, app):
+    """AI Studio 키: 앱 전용 키(gemini-key-<앱>)가 있으면 그걸로 (환경변수 대신). 순서 규칙은 앱 api_keys 와 같음"""
+    orig = m.api_keys
+
+    def api_keys():
+        cr = app_creds(app)
+        if not cr['keys']:
+            return orig()
+        out = [(n, 'studio', k) for n, k in zip(m.KEY_NAMES, cr['keys'])]
+        v = m.vertex_token()
+        if v:
+            locs = [x.strip() for x in str(m.VERTEX['location'] or 'global').replace('，', ',').split(',') if x.strip()] or ['global']
+            vs = [(f'VERTEX@{loc}', 'vertex', (v[0], v[1], loc)) for loc in dict.fromkeys(locs)]
+            out = vs if m.VERTEX.get('only') else vs + out if m.VERTEX['first'] else out + vs
+        return out
+    return api_keys
 
 
 def app_recent(m, cfg, store, n=12, hours=24):
@@ -157,7 +228,8 @@ class App:
         spec.loader.exec_module(m)
         aes = self.key
         m._aes = lambda: aes                                  # 이 앱의 열쇠로 풀고 잠금
-        m.vertex_token = vertex_patch(m.vertex_token)
+        m.vertex_token = vertex_patch(m.vertex_token, self.name)
+        m.api_keys = keys_patch(m, self.name)
         if DC_RULE_FROM in m.GRP_RULE:
             m.GRP_RULE = m.GRP_RULE.replace(DC_RULE_FROM, DC_RULE_TO)
         else:

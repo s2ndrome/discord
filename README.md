@@ -16,7 +16,7 @@ Google Cloud 의 작은 VM(e2-micro, 항상 무료 등급)에서 24시간 돌림
 - 사람이 올린 사진 · 디스코드 스티커 · 서버 이모지는 AI 가 직접 봄 (그 캐릭터가 마지막으로 말한 뒤 것 최근 4개, 저장 안 함). 스티커 · 이모지는 이름도 같이 넘기고 "실제 사진 아님"으로 표시
 - 이름을 부르거나, @전용봇 멘션, 캐릭터 말에 답장하면 그 캐릭터가 꼭 답함
 - 사진은 앱에서 카톡 사진(`chat_img`)을 켠 캐릭터만, 한 차례에 1장
-- AI 는 각 캐릭터 설정의 `light` 모델 (앱 단체방과 같음). Vertex 는 VM 서비스 계정으로 접속 (VERTEX_JSON 필요 없음)
+- AI 는 각 캐릭터 설정의 `light` 모델 (앱 단체방과 같음). 키는 앱마다: `gemini-key-<앱>` · `vertex-json-<앱>` 비밀이 있으면 그 앱은 그것만 씀 (VM 계정 안 씀). 없으면 VM 서비스 계정으로 버텍스 접속
 - 봇의 `@everyone` · 멘션은 전부 꺼 둠
 
 ## ■ 기억
@@ -66,6 +66,8 @@ Google Cloud 의 작은 VM(e2-micro, 항상 무료 등급)에서 24시간 돌림
 | `vault-key-t` | t 앱 설정 화면에서 만든 열쇠 (t 저장소 Secret `VAULT_KEY` 에 넣었던 것과 같은 값) |
 | `vault-key-cotalk` | cotalk 앱 설정 화면에서 만든 열쇠 (cotalk 저장소 Secret `VAULT_KEY` 와 같은 값) |
 | `discord-token-t` · `discord-token-cotalk` (선택) | 캐릭터 전용 봇 토큰 (아래 "캐릭터 전용 봇") |
+| `gemini-key-t` · `gemini-key-cotalk` (선택) | 그 앱만 따로 쓸 AI Studio 키 (여러 개면 쉼표로, 4개까지). 앱 저장소 Secret `GEMINI_API_KEY` 에 넣은 것과 같은 키를 써도 됨 |
+| `vertex-json-t` · `vertex-json-cotalk` (선택) | 그 앱만 따로 쓸 버텍스 서비스 계정 JSON 파일 내용 전체 (다른 구글 계정 · 프로젝트의 크레딧을 쓸 때). 그 계정에 `Vertex AI 사용자` 역할 필요 |
 | `github-token` (선택) | 디스코드 기억을 이 저장소에 올릴 때만. GitHub → Settings → Developer settings → Fine-grained tokens → Only select repositories: `s2ndrome/discord`, Permissions → Contents: Read and write |
 
 GitHub Secrets 에 넣은 값은 다시 볼 수 없으니, 처음 만든 곳(앱 설정 화면)에서 다시 복사해야 함.
@@ -123,7 +125,7 @@ sudo systemctl status cotalk-discord   # active (running) 이면 됨
 | 항목 | 비용 |
 |---|---|
 | VM (e2-micro, 위 세 리전, 30GB 표준 디스크) | 항상 무료 등급 안이면 0원. 외부 IP 요금이 붙을 수 있으니 첫 주에 결제 보고서 확인 |
-| Secret Manager | 비밀 6개까지 무료 (전용 봇 2개 넣으면 딱 6개) · 읽기 몇 번 → 무료 범위 |
+| Secret Manager | 비밀 버전 6개까지 무료, 넘으면 1개에 한 달 0.06달러 (약 80원) · 읽기는 무료 범위 |
 | GitHub Actions | 0분 (안 씀) |
 | Vertex AI | 답 한 번 = 앱 단체방에서 한 번 말하는 것과 같음. Flash 급 모델이면 대략 1번에 5~15원. 하루 최대 `DAILY_MAX`(기본 150)번에서 멈춤 |
 
