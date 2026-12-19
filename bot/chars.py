@@ -94,10 +94,12 @@ class Char:
         self.avatar = app.avatar_of(cfg)
         self.avatar_hash = hashlib.sha1(self.avatar).hexdigest()[:12] if self.avatar else ''
 
-    def called(self, text):
-        """이 캐릭터 이름이 불렸나"""
+    def called(self, text, extra=''):
+        """이 캐릭터 이름(앱 이름 · 본명 · 디스코드 이름)이 불렸나"""
         t = re.sub(r'\s+', '', text or '').lower()
-        for n in {self.name, self.real, *(self.real.split() if self.real else [])}:
+        cand = {self.name, self.real, extra, *(self.real.split() if self.real else []), *(extra.split() if extra else [])}
+        cand |= {n[1:] for n in cand if n and re.fullmatch(r'[가-힣]{3}', n)}      # 성유진 → 유진 (이름만 불러도)
+        for n in cand:
             n = re.sub(r'\s+', '', n or '').lower()
             if len(n) >= 2 and n in t:
                 return True
@@ -210,10 +212,12 @@ class App:
         return json.loads(self.mod.unseal(text).decode())
 
     # ------------------------------------------------------------ 말하기
-    def speak(self, cid, ms, info, thread, mem_mode, extra_short, scan):
+    def speak(self, cid, ms, info, thread, mem_mode, extra_short, scan, dc_name=''):
         """sb_grp_write 그대로 → [('text', 글) | ('sticker', png) | ('photo', jpg)], 사용량"""
         m = self.mod
         cfg, store = self.ctx(cid)
+        if dc_name:                                      # 디스코드에서 쓰는 이름 (앱 설정은 안 바뀜)
+            cfg = dict(cfg, ai_name=dc_name)
         st = dict(store)
         if mem_mode == 'none':                           # 앱 기억 안 씀
             st['memory'], st['short'] = {'summary': '', 'upto': ''}, []

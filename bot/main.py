@@ -120,20 +120,25 @@ async def get_thread(ch, limit=40):
 def build_info(ch, chars, thread):
     own, ppl = {}, {}
     for c in chars:
-        ppl[f'c:{c.key}'] = {'dc': 'char', 'name': c.name, 'handle': c.handle, 'ckey': c.key, 'app': c.app.name}
+        ppl[f'c:{c.key}'] = {'dc': 'char', 'name': dname(c), 'handle': c.handle, 'ckey': c.key, 'app': c.app.name}
     for d in thread:
         a = d['from_acc']
         if a in own or a in ppl:
             continue
         if a.startswith('c:') and a[2:] in roster.chars:          # 이 채널에서 빠진 캐릭터가 예전에 한 말
             c = roster.chars[a[2:]]
-            ppl[a] = {'dc': 'char', 'name': c.name, 'handle': c.handle, 'ckey': c.key, 'app': c.app.name}
+            ppl[a] = {'dc': 'char', 'name': dname(c), 'handle': c.handle, 'ckey': c.key, 'app': c.app.name}
         elif a.startswith('u:') and d['own']:
             own[a] = {'dc': 'own', 'own': True}
         elif a.startswith('u:'):
             ppl[a] = {'dc': 'human', 'name': d['name']}
     members = [k for k in ppl if k[2:] in {c.key for c in chars} or not k.startswith('c:')] + list(own)
     return {'grp': {'name': getattr(ch, 'name', '') or '채널', 'members': members}, 'own': own, 'ppl': ppl}
+
+
+def dname(c):
+    """디스코드에서 쓰는 이름 (/캐릭터 이름 으로 정한 것, 없으면 앱 이름)"""
+    return (store.d.get('names') or {}).get(c.key) or c.name
 
 
 def chan_mem(ch):
@@ -147,7 +152,7 @@ def extra_short(ch):
 
 # ---------------------------------------------------------------- 웹훅 (캐릭터마다 이름 · 프사)
 def hook_name(c):
-    n = re.sub(r'(?i)discord|clyde', '', c.name).strip()
+    n = re.sub(r'(?i)discord|clyde', '', dname(c)).strip()
     return (n or '캐릭터')[:80]
 
 
@@ -164,15 +169,15 @@ async def hook_for(ch, c):
             wh = None
     if wh is None:
         wh = await parent.create_webhook(name=hook_name(c), avatar=c.avatar or None, reason='캐릭터 대화')
-    elif info.get('av') != c.avatar_hash or info.get('name') != c.name:
+    elif info.get('av') != c.avatar_hash or info.get('name') != dname(c):
         try:
             await wh.edit(name=hook_name(c), avatar=c.avatar or None)
         except discord.HTTPException as e:
             warn('웹훅 프사 못 바꿈', e)
     HOOKS[k] = wh
     HOOK_OWNER[wh.id] = c.key
-    if saved.get(c.key) != {'id': wh.id, 'av': c.avatar_hash, 'name': c.name}:
-        saved[c.key] = {'id': wh.id, 'av': c.avatar_hash, 'name': c.name}
+    if saved.get(c.key) != {'id': wh.id, 'av': c.avatar_hash, 'name': dname(c)}:
+        saved[c.key] = {'id': wh.id, 'av': c.avatar_hash, 'name': dname(c)}
         store.save()
     return wh
 
@@ -211,7 +216,8 @@ async def speak(ch, conf, c):
     try:
         async with ch.typing():
             out, use = await asyncio.to_thread(locked, c.app.speak, c.cid, f'c:{c.key}', info, thread,
-                                               conf.get('mem') or 'summary', extra_short(ch), scan)
+                                               conf.get('mem') or 'summary', extra_short(ch), scan,
+                                               (store.d.get('names') or {}).get(c.key, ''))
     except Exception as e:
         warn('답 못 씀', e)
         return 0
@@ -245,7 +251,7 @@ async def round_(ch, st):
     if not tail:
         return
     txt = ' '.join(tail)
-    called = [c for c in chars if c.called(txt)]
+    called = [c for c in chars if c.called(txt, dname(c))]
     resp = called or [c for c in chars if random.random() < 0.55] or [random.choice(chars)]
     random.shuffle(resp)
     for i, c in enumerate(resp):
@@ -289,7 +295,7 @@ async def summarize(ch, chars):
     if len(rows) < SUM_AT:
         return
     part = rows[:-SUM_KEEP]
-    nm = lambda d: roster.chars[d['from_acc'][2:]].name if d['bot'] and d['from_acc'][2:] in roster.chars else \
+    nm = lambda d: dname(roster.chars[d['from_acc'][2:]]) if d['bot'] and d['from_acc'][2:] in roster.chars else \
         '{user}' if d['own'] else d['name']
     lines = [f"[{d['at'].astimezone(KST).strftime('%m-%d %H:%M')}] {nm(d)}: "
              f"{d['text'] or ('(이모티콘)' if d['lid'] else '(사진)')}" for d in part]
@@ -363,7 +369,9 @@ async def deny(it):
 
 
 def char_label(c):
-    return f"{c.name}{' (' + c.real + ')' if c.real and c.real != c.name else ''} · {c.app.name}"
+    n = dname(c)
+    extra = [x for x in (c.name if n != c.name else '', c.real if c.real != n else '') if x]
+    return f"{n}{' (' + ' · '.join(extra) + ')' if extra else ''} · {c.app.name}"
 
 
 grp = app_commands.Group(name='캐릭터', description='이 채널에서 대화할 캐릭터')
@@ -414,6 +422,25 @@ async def cmd_del(it: discord.Interaction, key: str):
     conf = store.channel(it.channel_id) or {}
     store.set_chars(it.channel_id, [k for k in conf.get('chars') or [] if k != key])
     await it.response.send_message('뺐어요.', ephemeral=True)
+
+
+@grp.command(name='이름', description='디스코드에서만 쓸 캐릭터 이름 (비우면 앱 이름으로)')
+@app_commands.rename(key='캐릭터', name='이름')
+@app_commands.autocomplete(key=ac_all)
+async def cmd_name(it: discord.Interaction, key: str, name: str = ''):
+    if not is_owner(it):
+        return await deny(it)
+    if key not in roster.chars:
+        return await it.response.send_message('그런 캐릭터가 없어요. 목록에서 골라 주세요.', ephemeral=True)
+    c = roster.chars[key]
+    name = re.sub(r'\s+', ' ', name).strip()[:40]
+    names = store.d.setdefault('names', {})
+    if name and name != c.name:
+        names[key] = name
+    else:
+        names.pop(key, None)
+    store.save()
+    await it.response.send_message(f'디스코드 이름: {dname(c)} (앱 이름 {c.name} 은 그대로예요)', ephemeral=True)
 
 
 tree.add_command(grp)
