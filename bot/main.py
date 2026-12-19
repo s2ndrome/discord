@@ -43,7 +43,8 @@ CHAIN_P = float(os.environ.get('CHAIN_P') or 0.6)            # 캐릭터끼리 �
 CHAIN_ROUNDS = 3
 SUM_AT, SUM_KEEP = 60, 20       # 기억 정리: 정리 안 된 메시지가 60개 넘으면 최근 20개 빼고 요약
 EXPORT_REPO = os.environ.get('EXPORT_REPO') or 's2ndrome/discord'
-EXPORT_EVERY = 3600
+EXPORT_EVERY = int(os.environ.get('EXPORT_EVERY') or 600)      # 바뀐 게 있을 때만 올림
+RECENT_N, RECENT_DAYS = 40, 3       # 앱으로 넘길 최근 디스코드 대화 (요약 전 날것)
 REFRESH_EVERY = 300
 KST = ZoneInfo('Asia/Seoul')
 
@@ -388,7 +389,45 @@ async def round_(ch, st):
             break
         await asyncio.sleep(random.uniform(2, 6))
         await speak(ch, conf, random.choice(pool))
+    await keep_recent(ch, chars)
     await summarize(ch, chars)
+
+
+def who_for(c, d, chars):
+    """앱 쪽 캐릭터 c 가 읽을 이름표"""
+    if d['bot']:
+        k = d['from_acc'][2:]
+        if k == c.key:
+            return c.name
+        return dname(roster.chars[k]) if k in roster.chars else '캐릭터'
+    if d['uid'] == owner_of(c):
+        return c.user_name
+    x = owned_by(d['uid'], chars)
+    return f"{d['name']}({dname(x)}의 주인)" if x else d['name']
+
+
+async def keep_recent(ch, chars):
+    """요약 전 최근 디스코드 대화를 캐릭터마다 모아 둠 → export 때 앱으로 (앱이 바로 알게)"""
+    try:
+        thread = await get_thread(ch, limit=RECENT_N)
+    except discord.HTTPException as e:
+        warn('최근 대화 못 읽음', e)
+        return
+    rc = store.d.setdefault('recent', {})
+    for c in chars:
+        rows = [{'at': d['at'].astimezone(KST).isoformat(timespec='seconds'), 'who': who_for(c, d, chars),
+                 'text': (d.get('raw') if d.get('imgs') else d['text']) or ('(이모티콘)' if d['lid'] else '(사진)'),
+                 **({'pic': True} if d.get('imgs') else {})} for d in thread]
+        rc.setdefault(c.key, {})[str(ch.id)] = {'ch': getattr(ch, 'name', ''), 'rows': rows}
+    store.save()
+
+
+def recent_for(key):
+    cut = datetime.now(KST).timestamp() - RECENT_DAYS * 86400
+    out = []
+    for v in (store.d.get('recent') or {}).get(key, {}).values():
+        out += [dict(r, ch=v.get('ch') or '') for r in v.get('rows') or [] if datetime.fromisoformat(r['at']).timestamp() >= cut]
+    return sorted(out, key=lambda r: r['at'])[-RECENT_N:]
 
 
 async def summarize(ch, chars):
@@ -745,13 +784,14 @@ def export_once(token):
     """디스코드 기억 → discord 저장소 data/discord/<앱>-<캐릭터>.json (그 앱의 VAULT_KEY 로 암호화, 앱이 풀 수 있게)"""
     sent = store.d.setdefault('export_sent', {})
     n = 0
-    for key, items in list(store.d['export'].items()):
+    for key in set(store.d['export']) | set(store.d.get('recent') or {}):
         c = roster.chars.get(key)
-        h = hashlib.sha1(json.dumps(items, ensure_ascii=False).encode()).hexdigest()
-        if not c or not items or sent.get(key) == h:
+        items, recent = store.d['export'].get(key) or [], recent_for(key)
+        h = hashlib.sha1(json.dumps([items, recent], ensure_ascii=False).encode()).hexdigest()
+        if not c or not (items or recent) or sent.get(key) == h:
             continue
         with LOCK:
-            body = c.app.seal({'list': items, 'updated_at': datetime.now(KST).isoformat(timespec='seconds')})
+            body = c.app.seal({'list': items, 'recent': recent, 'updated_at': datetime.now(KST).isoformat(timespec='seconds')})
         p = f'data/discord/{c.app.name}-{c.cid}.json'
         url = f'https://api.github.com/repos/{EXPORT_REPO}/contents/{p}'
         try:

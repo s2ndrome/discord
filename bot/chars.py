@@ -86,6 +86,18 @@ def vertex_patch(orig):
     return vt
 
 
+def app_recent(m, cfg, store, n=12, hours=24):
+    """앱 카톡의 최근 대화 → 단기 기억 한 칸 모양 (없으면 빈 칸)"""
+    cut = (datetime.now(m.TZ) - timedelta(hours=hours)).isoformat(timespec='seconds')
+    rows = [r for r in store.get('view') or [] if str(r.get('at') or '') >= cut and r.get('text') and not r.get('cmd')][-n:]
+    if not rows:
+        return None
+    u, a = m.C(cfg, 'user_name'), m.C(cfg, 'ai_name')
+    lines = ' / '.join(f"{a if r.get('from') == 'ai' else u}: {m.clip(str(r['text']), 150)}" for r in rows)
+    return {'from': rows[0]['at'], 'upto': rows[-1]['at'],
+            'summary': m.fix_josa(f"(앱 카톡에서 {u}와(과) 최근 나눈 대화. 이 단체방 사람들은 모르는 얘기니까 굳이 다 말하지는 마) ") + lines}
+
+
 def dc_model_cfg(cfg, dc_models):
     """디스코드에서만 쓸 모델 (/캐릭터 모델). 정했으면 그 모델만 차례로 씀 (앱 모델로 안 넘어감)"""
     if not dc_models:
@@ -174,6 +186,8 @@ class App:
         m.sticker_rule = lambda: ''                       # 디스코드에선 앱 이모티콘 안 씀
         if hasattr(m, 'discord_lines'):                     # 앱이 읽는 디스코드 기억 → 봇은 이미 직접 넣으니 안 읽음
             m.discord_lines = lambda after='': []
+        if hasattr(m, 'discord_doc'):
+            m.discord_doc = lambda: {}
         self.mod = m
 
     def ids(self):
@@ -246,6 +260,8 @@ class App:
         elif mem_mode != 'full':                         # 요약만: 장기 기억만 (최근 일 자세한 건 빼고)
             st['short'] = []
         st['short'] = list(st.get('short') or []) + list(extra_short)      # 이 채널의 디스코드 기억
+        if mem_mode == 'full':                           # 전부: 앱 카톡에서 최근 나눈 대화도 (앱 ↔ 디스코드 바로 이어지게)
+            st['short'] += [x for x in [app_recent(m, cfg, store)] if x]
         st['view'] = [{'text': t} for t in scan]         # 로어북 키워드는 디스코드 대화에서 찾음
         m.USAGE.clear()
         gem = m.gemini
