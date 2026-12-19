@@ -59,7 +59,8 @@ HOOK_OWNER = {}          # 웹훅 id → 캐릭터 key
 BOT_OWNER = {}           # 캐릭터 전용 봇의 user id → 캐릭터 key
 CHAR_BOTS = {}           # 캐릭터 key → 그 캐릭터 전용 봇 (discord.Client). 없으면 웹훅으로
 BOT_TRIED = {}           # 캐릭터 key → 전용 봇 토큰을 마지막으로 찾아본 때
-PIC_MAX, PIC_PX = 3, 1024     # 한 번에 AI 에게 보여 줄 사진 수 · 긴 변 크기
+PIC_MAX, PIC_PX = 4, 1024     # 한 번에 AI 에게 보여 줄 그림 수 (사진 · 스티커 · 이모지) · 긴 변 크기
+EMOJI_RE = re.compile(r'<(a?):(\w{2,32}):(\d{5,25})>')
 HOOKS = {}               # (채널 id, 캐릭터 key) → Webhook
 CH = {}                  # 채널 id → 진행 상태
 NOTED = set()
@@ -98,16 +99,26 @@ def entry(msg):
     if not key and (msg.author.bot or msg.webhook_id):
         return None                                   # 다른 봇 · 다른 웹훅은 무시
     text, lid = (msg.clean_content or '').strip(), ''
-    raw, imgs, call = text, [], []
+    imgs, call = [], []
+    if not key:                                       # 서버 이모지 <:이름:id> → :이름: (그림은 따로 보여 줌)
+        emo = list(dict.fromkeys(EMOJI_RE.findall(text)))[:2]
+        imgs += [{'kind': 'emoji', 'name': n, 'url': f"https://cdn.discordapp.com/emojis/{i}.{'gif' if a else 'png'}"} for a, n, i in emo]
+        text = EMOJI_RE.sub(lambda m_: f':{m_.group(2)}:', text)
+    raw = text
     if key:
         if msg.attachments and msg.attachments[0].filename.startswith('stk'):
             text, lid = '', 'stk' + str(msg.id)       # 캐릭터가 보낸 이모티콘 (실제 사진 아님)
     else:
-        if msg.stickers and not text:
-            lid = 'stk' + str(msg.id)                 # 디스코드 스티커 = 그림 이모티콘
-        elif msg.stickers:
-            text += ' (그림 이모티콘도 보냄)'
-        imgs = [a for a in msg.attachments if (a.content_type or '').startswith('image/') and a.size < 15_000_000]
+        if msg.stickers:                             # 디스코드 스티커 = 그림 이모티콘 (이름 · 그림)
+            st_ = msg.stickers[0]
+            tag = f"(스티커 '{st_.name}' · 그림 이모티콘, 실제 사진 아님)"
+            text = f'{text} {tag}' if text else tag
+            if not raw:
+                lid = 'stk' + str(msg.id)
+            if st_.format != discord.StickerFormatType.lottie:
+                imgs.append({'kind': 'sticker', 'name': st_.name, 'url': st_.url})
+        imgs += [{'kind': 'photo', 'att': a} for a in msg.attachments
+                 if (a.content_type or '').startswith('image/') and a.size < 15_000_000]
         if msg.attachments and text:
             text += ' (사진도 보냄)'
         call = [BOT_OWNER[u.id] for u in msg.mentions if u.id in BOT_OWNER]       # @캐릭터봇 멘션
@@ -304,14 +315,27 @@ async def pics_for(thread, c):
     pics, label = [], {}
     for d, a in want:
         try:
-            pics.append(('image/jpeg', await asyncio.to_thread(jpeg, await a.read())))
-            label.setdefault(id(d), []).append(str(len(pics)))
+            raw = await a['att'].read() if a['kind'] == 'photo' else await asyncio.to_thread(fetch_img, a['url'])
+            pics.append(('image/jpeg', await asyncio.to_thread(jpeg, raw)))
         except Exception as e:
-            warn('사진 못 받음', e)
+            warn('그림 못 받음', e)
+            continue
+        n = len(pics)
+        label.setdefault(id(d), []).append(f'사진 {n}번' if a['kind'] == 'photo' else
+                                           f"스티커 '{a['name']}' = 그림 {n}번 (실제 사진 아님)" if a['kind'] == 'sticker' else
+                                           f":{a['name']}: 이모지 = 그림 {n}번 (실제 사진 아님)")
     for d in thread:
         if id(d) in label:
-            d['text'] = f"(사진 {', '.join(label[id(d)])}번 · 첨부)" + (' ' + d['raw'] if d.get('raw') else '')
+            d['text'] = f"({', '.join(label[id(d)])} · 첨부)" + (' ' + d['raw'] if d.get('raw') else '')
     return pics
+
+
+def fetch_img(url):
+    if not url.startswith(('https://cdn.discordapp.com/', 'https://media.discordapp.net/')):
+        raise ValueError('url')
+    req = urllib.request.Request(url, headers={'User-Agent': 'discord-bot'})
+    with urllib.request.urlopen(req, timeout=15) as r:
+        return r.read(8_000_000)
 
 
 async def speak(ch, conf, c):
@@ -406,6 +430,11 @@ def who_for(c, d, chars):
     return f"{d['name']}({dname(x)}의 주인)" if x else d['name']
 
 
+def pic(d):
+    """글과 함께 실제 사진도 올린 메시지"""
+    return bool(d.get('raw')) and any(a['kind'] == 'photo' for a in d.get('imgs') or [])
+
+
 async def keep_recent(ch, chars):
     """요약 전 최근 디스코드 대화를 캐릭터마다 모아 둠 → export 때 앱으로 (앱이 바로 알게)"""
     try:
@@ -416,8 +445,8 @@ async def keep_recent(ch, chars):
     rc = store.d.setdefault('recent', {})
     for c in chars:
         rows = [{'at': d['at'].astimezone(KST).isoformat(timespec='seconds'), 'who': who_for(c, d, chars),
-                 'text': (d.get('raw') if d.get('imgs') else d['text']) or ('(이모티콘)' if d['lid'] else '(사진)'),
-                 **({'pic': True} if d.get('imgs') else {})} for d in thread]
+                 'text': (d['raw'] if pic(d) else d['text']) or ('(이모티콘)' if d['lid'] else '(사진)'),
+                 **({'pic': True} if pic(d) else {})} for d in thread]
         rc.setdefault(c.key, {})[str(ch.id)] = {'ch': getattr(ch, 'name', ''), 'rows': rows}
     store.save()
 
