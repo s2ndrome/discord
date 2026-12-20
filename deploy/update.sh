@@ -13,6 +13,7 @@ if echo "$changed" | grep -qE '^(bot/|deploy/|requirements\.txt)'; then
   "$APP/.venv/bin/pip" install -q -r requirements.txt
   install -m 644 deploy/cotalk-discord.service deploy/cotalk-discord-update.service deploy/cotalk-discord-update.timer /etc/systemd/system/
   systemctl daemon-reload
+  systemctl restart cotalk-discord-update.timer
   systemctl restart cotalk-discord
   echo "새 코드로 다시 시작함"
 fi

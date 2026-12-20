@@ -86,7 +86,7 @@ sudo systemctl status cotalk-discord   # active (running) 이면 됨
 
 로그 보기: `sudo journalctl -u cotalk-discord -n 50` (오류 종류 · 개수만 찍힘)
 
-코드는 1시간마다 이 저장소 main 에서 새로 받아서, 바뀌었으면 알아서 다시 시작함.
+코드는 10분마다 이 저장소 main 에서 새로 받아서, 봇 코드가 바뀌었으면 알아서 다시 시작함 (기억 파일만 바뀐 건 무시).
 
 ### 5. 디스코드에서 쓰기 (나만 쓸 수 있음)
 
