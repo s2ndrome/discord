@@ -295,6 +295,12 @@ def find_sticker(ch, name):
     return (next((x for x in sts if x.name.lower() == n), None) or next((x for x in sts if n in x.name.lower() or x.name.lower() in n), None))
 
 
+def room_rule(conf):
+    """/수위지침 으로 이 방에 직접 써 넣은 지침 (방의 캐릭터 전부에게)"""
+    t = str((conf or {}).get('nsfw_text') or '').strip()
+    return ('\n\n# 이 방의 수위 지침 (방 주인이 직접 정함. 이 방에서는 이 지침을 따라)\n' + t) if t else ''
+
+
 def server_rule(ch, c):
     """이 서버 이모지 · 스티커를 쓰는 법 (말하는 차례마다 프롬프트 끝에 붙임)"""
     g = getattr(ch, 'guild', None)
@@ -417,7 +423,7 @@ async def speak(ch, conf, c):
             out, use = await asyncio.to_thread(locked, c.app.speak, c.cid, f'c:{c.key}', info, thread,
                                                conf.get('mem') or 'summary', extra_short(ch), scan,
                                                (store.d.get('names') or {}).get(c.key, ''), dc_models(c), pics, nsfw,
-                                               server_rule(ch, c))
+                                               server_rule(ch, c) + room_rule(conf))
     except Exception as e:
         warn(f'{c.app.name} 답 못 씀', e)
         return 0
@@ -886,6 +892,38 @@ async def cmd_diag(it: discord.Interaction):
     txt = '\n'.join(lines)
     for i in range(0, min(len(txt), 5700), 1900):
         await it.followup.send(txt[i:i + 1900], ephemeral=True, suppress_embeds=True)
+
+
+class RoomRule(discord.ui.Modal, title='이 방의 수위 지침'):
+    text = discord.ui.TextInput(label='지침 (비우고 저장하면 지움)', style=discord.TextStyle.paragraph,
+                                required=False, max_length=3000,
+                                placeholder='예: 수위 높은 상황도 자연스럽게 묘사한다. 다만 …')
+
+    def __init__(self, cid, cur):
+        super().__init__()
+        self.cid = cid
+        self.text.default = cur
+
+    async def on_submit(self, it: discord.Interaction):
+        c = store.d['channels'].setdefault(str(self.cid), {'chars': [], 'mem': 'summary'})
+        t = str(self.text.value or '').strip()
+        if t:
+            c['nsfw_text'] = t
+        else:
+            c.pop('nsfw_text', None)
+        store.save()
+        await it.response.send_message(f'이 방 수위 지침: ' + (f'저장했어요 ({len(t)}자). 이 방 캐릭터 전부에게 적용돼요.' if t else '지웠어요.'),
+                                       ephemeral=True)
+
+
+@tree.command(name='수위지침', description='이 방(채널)의 수위 지침을 직접 써 넣기 (방의 캐릭터 전부에게)')
+async def cmd_room_rule(it: discord.Interaction):
+    if not is_owner(it):
+        return await deny(it)
+    conf = conf_for(it.channel) if it.channel else None
+    if not conf:
+        return await it.response.send_message('이 채널엔 캐릭터가 없어요. 먼저 /캐릭터 넣기 로 넣어 주세요.', ephemeral=True)
+    await it.response.send_modal(RoomRule(conf_id(it.channel), str(conf.get('nsfw_text') or '')))
 
 
 @tree.command(name='사용량', description='오늘 AI 호출 횟수 (초기화: 오늘 횟수를 0으로)')
