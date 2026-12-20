@@ -378,19 +378,18 @@ class App:
             m.gemini = gem
         out, pic_left = [], 1
         for x in msgs:
-            s = x.strip()
-            pm, sm = m.PHOTO.fullmatch(s), m.STK.fullmatch(s)
-            if pm:                                       # 사진 (앱에서 카톡 사진을 켠 캐릭터만, 한 번에 1장)
+            s = m.STK.sub('', x).strip()                 # 앱 이모티콘은 디스코드에선 안 보냄 (말 중간에 있어도 뺌)
+            pics_here = [pm.group(1).strip() for pm in m.PHOTO.finditer(s)]
+            s = re.sub(r'\s{2,}', ' ', m.PHOTO.sub('', s)).strip()      # (사진: …) 는 말 끝 · 중간에 붙어도 떼어 냄
+            if s and not m.grp_dup(s, [v for k, v in out if k == 'text']):      # 한 차례 안에서도 같은 말 반복 안 함
+                out.append(('text', s[:1900]))
+            for desc in pics_here:                       # 사진 (앱에서 카톡 사진을 켠 캐릭터만, 한 번에 1장)
                 if pic_left <= 0 or not m.C(cfg, 'chat_img'):
-                    continue
+                    break
                 pic_left -= 1
-                b = m.dm_pic(cfg, pm.group(1).strip())
+                b = m.dm_pic(cfg, desc)
                 if b:
                     out.append(('photo', base64.b64decode(b)))
-            elif sm:                                     # 앱 이모티콘은 디스코드에선 안 보냄
-                continue
-            elif s and not m.grp_dup(s, [v for k, v in out if k == 'text']):      # 한 차례 안에서도 같은 말 반복 안 함
-                out.append(('text', s[:1900]))
         use = list(m.USAGE)
         m.USAGE.clear()
         return out, use
