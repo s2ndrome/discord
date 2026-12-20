@@ -3,6 +3,8 @@
 set -euo pipefail
 APP=/opt/cotalk-discord
 cd "$APP"
+# 음성채팅에서 소리 내기에 필요한 libopus (없을 때만 설치)
+dpkg -s libopus0 >/dev/null 2>&1 || { apt-get update -qq && apt-get install -y -qq libopus0 >/dev/null && systemctl restart cotalk-discord; }
 old=$(git rev-parse HEAD)
 git fetch -q --depth 1 origin main
 git reset -q --hard FETCH_HEAD

@@ -7,7 +7,7 @@ APP=/opt/cotalk-discord
 STATE=/var/lib/cotalk-discord
 
 apt-get update -qq
-apt-get install -y -qq git python3-venv >/dev/null
+apt-get install -y -qq git python3-venv libopus0 >/dev/null
 
 if [ ! -f /swapfile ]; then                      # e2-micro 는 메모리 1GB → 설치 중 모자라지 않게 스왑 1GB
   fallocate -l 1G /swapfile && chmod 600 /swapfile && mkswap -q /swapfile && swapon /swapfile

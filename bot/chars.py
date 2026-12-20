@@ -119,6 +119,56 @@ def json_token(app, raw):
     return sa['project_id'], tok
 
 
+VOICES = ['Achernar', 'Achird', 'Algenib', 'Algieba', 'Alnilam', 'Aoede', 'Autonoe', 'Callirrhoe', 'Charon', 'Despina',
+          'Enceladus', 'Erinome', 'Fenrir', 'Gacrux', 'Iapetus', 'Kore', 'Laomedeia', 'Leda', 'Orus', 'Puck',
+          'Pulcherrima', 'Rasalgethi', 'Sadachbia', 'Sadaltager', 'Schedar', 'Sulafat', 'Umbriel', 'Vindemiatrix',
+          'Zephyr', 'Zubenelgenubi']          # 구글 Chirp 3 HD 목소리 (앱 통화 목소리 이름과 같음)
+
+
+def tts(app, voice, text):
+    """글 → 48kHz 스테레오 16비트 PCM (구글 Cloud Text-to-Speech, Chirp 3 HD 한국어).
+    앱 전용 버텍스 JSON 이 있으면 그 계정, 없으면 VM 계정으로. 실패하면 (None, 오류 종류)"""
+    from array import array
+    cr = app_creds(app)
+    try:
+        proj, tok = json_token(app, cr['json']) if cr['json'] else (secrets_src.project(), secrets_src.token())
+    except Exception as e:
+        return None, f'접속 {type(e).__name__}'
+    voice = voice if voice in VOICES else 'Charon'
+    body = {'input': {'text': text}, 'voice': {'languageCode': 'ko-KR', 'name': f'ko-KR-Chirp3-HD-{voice}'},
+            'audioConfig': {'audioEncoding': 'LINEAR16', 'sampleRateHertz': 48000}}
+    req = urllib.request.Request('https://texttospeech.googleapis.com/v1/text:synthesize', method='POST',
+                                 data=json.dumps(body).encode(),
+                                 headers={'Authorization': 'Bearer ' + tok, 'Content-Type': 'application/json',
+                                          'x-goog-user-project': proj})
+    try:
+        with urllib.request.urlopen(req, timeout=60) as r:
+            wav = base64.b64decode(json.load(r)['audioContent'])
+    except urllib.error.HTTPError as e:
+        try:
+            st = json.load(e).get('error', {}).get('status', '')
+        except Exception:
+            st = ''
+        return None, f'HTTP {e.code} {st}'.strip()
+    except Exception as e:
+        return None, type(e).__name__
+    i, pcm = 12, b''
+    while i + 8 <= len(wav):                         # WAV 머리말 건너뛰고 data 부분만
+        cid, n = wav[i:i + 4], int.from_bytes(wav[i + 4:i + 8], 'little')
+        if cid == b'data':
+            pcm = wav[i + 8:i + 8 + n]
+            break
+        i += 8 + n + (n & 1)
+    if wav[:4] != b'RIFF':
+        pcm = wav
+    mono = array('h')
+    mono.frombytes(pcm[:len(pcm) // 2 * 2])
+    st_ = array('h', bytes(len(mono) * 4))
+    st_[0::2] = mono
+    st_[1::2] = mono
+    return st_.tobytes(), ''
+
+
 def cred_info(app):
     """이 앱이 지금 쓰는 구글 AI 계정 (비밀 값은 빼고 프로젝트 · 계정 이름만)"""
     cr = app_creds(app)
@@ -309,6 +359,11 @@ class App:
         m.VERTEX['location'] = str(m.C(cfg, 'vertex_location')).strip()
         m.SPENT.clear()
         return cfg, m.load_store()
+
+    def voice_of(self, cid):
+        """앱의 통화 목소리 (call_voice, 기본 Charon)"""
+        cfg = self.ctx(cid)[0]
+        return str(self.mod.C(cfg, 'call_voice') or 'Charon')
 
     def handle_of(self, cid, store):
         try:

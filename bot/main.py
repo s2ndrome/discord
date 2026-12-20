@@ -18,6 +18,7 @@ import os
 import random
 import re
 import sys
+import time
 import urllib.error
 import urllib.request
 from datetime import datetime
@@ -27,7 +28,7 @@ import discord
 from discord import app_commands
 
 from . import secrets_src
-from .chars import LOCK, Roster, cred_info
+from .chars import LOCK, VOICES, Roster, cred_info, tts
 from .store import MEM_MODES, NSFW_MODES, Store
 
 logging.basicConfig(level=logging.INFO, format='%(asctime)s %(levelname)s %(message)s')
@@ -65,6 +66,10 @@ HOOKS = {}               # (채널 id, 캐릭터 key) → Webhook
 CH = {}                  # 채널 id → 진행 상태
 NOTED = set()
 LAST_FAIL = {}           # 앱 → (시각, 실패 이유들) 최근 것 (/사용량 에 보임)
+VOICE_SRC = {}           # (캐릭터 key, 서버 id) → 소리 내 읽을 글 채널 id 들 (/음성 들어가기 한 채널 + 그 음성채팅 채팅창)
+VOICE_Q = {}             # 캐릭터 key → 읽을 글 대기열
+VOICE_OF = {}            # 캐릭터 key → (읽은 때, 앱 통화 목소리)
+TTS_MAX = 300            # 한 메시지에서 읽는 최대 글자 수 (비용 아끼기)
 
 
 def today():
@@ -334,6 +339,8 @@ async def send(ch, c, kind, v):
         file = discord.File(io.BytesIO(v), filename='stk.png' if kind == 'sticker' else 'photo.jpg') if kind != 'text' else None
         try:
             await bc.send(content=v if kind == 'text' else None, file=file, allowed_mentions=discord.AllowedMentions.none())
+            if kind == 'text':
+                read_aloud(ch, c, v)
             return
         except (discord.Forbidden, discord.NotFound) as e:
             warn('전용 봇으로 못 보냄 → 웹훅으로', e)
@@ -936,9 +943,10 @@ async def ac_bots(it, cur):
 
 
 @vgrp.command(name='들어가기', description='지금 내가 있는 음성채팅에 캐릭터 들어오기 (전용 봇 · 대표봇이 있는 캐릭터만)')
-@app_commands.rename(key='캐릭터')
+@app_commands.rename(key='캐릭터', read='읽기')
+@app_commands.describe(read='이 채널에서 캐릭터가 한 말을 목소리로 읽기 (기본 켬)')
 @app_commands.autocomplete(key=ac_bots)
-async def cmd_vjoin(it: discord.Interaction, key: str):
+async def cmd_vjoin(it: discord.Interaction, key: str, read: bool = True):
     if not is_owner(it):
         return await deny(it)
     cb, c = CHAR_BOTS.get(key), roster.chars.get(key)
@@ -961,7 +969,14 @@ async def cmd_vjoin(it: discord.Interaction, key: str):
     except Exception as e:
         warn('음성채팅 못 들어감', e)
         return await it.followup.send(f'못 들어갔어요 ({type(e).__name__}). 그 채널의 연결 · 말하기 권한을 확인해 주세요.', ephemeral=True)
-    await it.followup.send(f'{dname(c)} 들어왔어요. 사람이 다 나가면 알아서 나가요.', ephemeral=True)
+    if read:
+        VOICE_SRC[(key, it.guild_id)] = {it.channel_id, vch.id}
+    else:
+        VOICE_SRC.pop((key, it.guild_id), None)
+    note = (f' 이 채널 · 음성채팅 채팅창에서 한 말을 목소리 ({voice_name(c)}) 로 읽어요.' if read else ' (목소리로 읽기는 꺼 둠)')
+    if read and not opus_ready():
+        note += ' 그런데 지금 VM 에 소리 부품(libopus)이 없어서 못 읽어요. VM 에서 update.sh 를 한 번 돌려 주세요.'
+    await it.followup.send(f'{dname(c)} 들어왔어요.{note} 사람이 다 나가면 알아서 나가요.', ephemeral=True)
 
 
 @vgrp.command(name='나가기', description='캐릭터를 음성채팅에서 내보내기 (비우면 전부)')
@@ -976,11 +991,96 @@ async def cmd_vleave(it: discord.Interaction, key: str = ''):
         if key and k != key:
             continue
         g = cb.get_guild(it.guild_id) if cb.is_ready() else None
+        VOICE_SRC.pop((k, it.guild_id), None)
         if g and g.voice_client:
             with contextlib.suppress(Exception):
                 await g.voice_client.disconnect(force=True)
                 n += 1
     await it.followup.send(f'{n}명 나갔어요.' if n else '음성채팅에 있는 캐릭터가 없어요.', ephemeral=True)
+
+
+def say_text(v):
+    """소리 내 읽을 글: 이모지 · 링크 · 꾸밈 기호 빼고 앞부분만"""
+    v = re.sub(r'<a?:\w+:\d+>|<[@#][!&]?\d+>|https?://\S+|[*_~`|>#]', ' ', v)
+    v = re.sub(r'[ㅋㅎ]{3,}', lambda m: m.group(0)[:2], v)          # ㅋㅋㅋㅋㅋ 를 길게 읽지 않게
+    v = re.sub(r'\s+', ' ', v).strip()
+    return v[:TTS_MAX]
+
+
+def read_aloud(ch, c, v):
+    """캐릭터가 음성채팅에 있고 이 채널 글을 읽기로 했으면 대기열에 넣음 (보내는 건 안 기다림)"""
+    g = getattr(ch, 'guild', None)
+    src = VOICE_SRC.get((c.key, g.id)) if g else None
+    if not src or not ({ch.id, getattr(ch, 'parent_id', None)} & src):
+        return
+    text = say_text(v)
+    if not re.search(r'[\w가-힣]', text):
+        return
+    q = VOICE_Q.get(c.key)
+    if q is None:
+        q = VOICE_Q[c.key] = asyncio.Queue(maxsize=20)
+        asyncio.create_task(voice_worker(c.key, q))
+    with contextlib.suppress(asyncio.QueueFull):
+        q.put_nowait((g.id, text))
+
+
+def voice_name(c):
+    """/음성 목소리 로 정한 것 → 없으면 앱의 통화 목소리 (10분마다 다시 읽음)"""
+    v = (store.d.get('voices') or {}).get(c.key)
+    if v:
+        return v
+    t, v = VOICE_OF.get(c.key, (0, ''))
+    if not v or time.time() - t > 600:
+        try:
+            v = locked(c.app.voice_of, c.cid)
+        except (SystemExit, Exception) as e:
+            warn('앱 목소리 못 읽음', e)
+            v = v or 'Charon'
+        VOICE_OF[c.key] = (time.time(), v)
+    return v
+
+
+def opus_ready():
+    if discord.opus.is_loaded():
+        return True
+    with contextlib.suppress(Exception):
+        discord.opus._load_default()
+    if not discord.opus.is_loaded() and 'opus' not in NOTED:
+        NOTED.add('opus')
+        log.warning('[목소리] libopus 가 없어서 소리를 못 냄 (VM 에서 update.sh 를 한 번 돌려 주세요)')
+    return discord.opus.is_loaded()
+
+
+async def voice_worker(key, q):
+    """캐릭터마다 하나: 대기열 글을 차례로 소리 내 읽음 (한 번에 하나씩)"""
+    loop = asyncio.get_running_loop()
+    while True:
+        gid, text = await q.get()
+        try:
+            cb, c = CHAR_BOTS.get(key), roster.chars.get(key)
+            g = cb.get_guild(gid) if cb and cb.is_ready() else None
+            vc = g.voice_client if g else None
+            if not c or not vc or not vc.is_connected() or not opus_ready():
+                continue
+            voice = await asyncio.to_thread(voice_name, c)
+            pcm, err = await asyncio.to_thread(tts, c.app.name, voice, text)
+            if not pcm:
+                log.warning('[%s 목소리 실패] %s', c.app.name, err)
+                LAST_FAIL[f'{c.app.name} 목소리'] = (datetime.now(KST).strftime('%m-%d %H:%M'), err)
+                continue
+            u = store.d['usage'].setdefault(today(), {'n': 0, 'in': 0, 'out': 0, 'think': 0, 'fail': 0})
+            u['tts'] = u.get('tts', 0) + len(text)
+            store.save()
+            if not vc.is_connected():
+                continue
+            done = asyncio.Event()
+            while vc.is_playing():                   # 혹시 다른 소리가 나오는 중이면 끝날 때까지
+                await asyncio.sleep(0.3)
+            vc.play(discord.PCMAudio(io.BytesIO(pcm)), after=lambda e: loop.call_soon_threadsafe(done.set))
+            with contextlib.suppress(asyncio.TimeoutError):
+                await asyncio.wait_for(done.wait(), timeout=len(pcm) / 192000 + 10)
+        except Exception as e:
+            warn('목소리 못 냄', e)
 
 
 async def voice_loop():
@@ -995,6 +1095,33 @@ async def voice_loop():
                         await vc.disconnect(force=True)
                 except Exception as e:
                     warn('음성채팅 나가기 실패', e)
+
+
+async def ac_voice(it, cur):
+    return [app_commands.Choice(name=v, value=v) for v in VOICES if cur.lower() in v.lower()][:25]
+
+
+@vgrp.command(name='목소리', description='캐릭터 목소리 바꾸기 (비우면 앱의 통화 목소리)')
+@app_commands.rename(key='캐릭터', voice='목소리')
+@app_commands.autocomplete(key=ac_all, voice=ac_voice)
+async def cmd_voice(it: discord.Interaction, key: str, voice: str = ''):
+    if not is_owner(it):
+        return await deny(it)
+    c = roster.chars.get(key)
+    if not c:
+        return await it.response.send_message('그런 캐릭터가 없어요.', ephemeral=True)
+    vs = store.d.setdefault('voices', {})
+    if voice:
+        hit = [v for v in VOICES if v.lower() == voice.strip().lower()]
+        if not hit:
+            return await it.response.send_message('목록에 있는 목소리 이름으로 골라 주세요.', ephemeral=True)
+        vs[key] = hit[0]
+    else:
+        vs.pop(key, None)
+    store.save()
+    await it.response.defer(ephemeral=True)
+    now = await asyncio.to_thread(voice_name, c)
+    await it.followup.send(f'{dname(c)} 목소리: {now}' + ('' if voice else ' (앱 통화 목소리)'), ephemeral=True)
 
 
 tree.add_command(vgrp)
@@ -1019,7 +1146,7 @@ async def cmd_use(it: discord.Interaction, reset: bool = False):
         creds = f'· (못 읽음: {type(e).__name__})'
     setl = '\n'.join(f"· {dname(roster.chars[k])}: {', '.join(v)}" for k, v in (store.d.get('dc_models') or {}).items() if k in roster.chars)
     await it.followup.send(('오늘 횟수를 0으로 돌렸어요.\n\n' if reset else '') + f"오늘 {u.get('n', 0)} / {DAILY_MAX}번 · 입력 {u.get('in', 0):,} · 출력 {u.get('out', 0):,} · "
-                                   f"생각 {u.get('think', 0):,} 토큰 · 실패 {u.get('fail', 0)}\n\n모델별 (성공한 호출)\n{mline}"
+                                   f"생각 {u.get('think', 0):,} 토큰 · 실패 {u.get('fail', 0)} · 목소리 {u.get('tts', 0):,}자\n\n모델별 (성공한 호출)\n{mline}"
                                    + (f"\n\n디스코드 전용 모델\n{setl}" if setl else '\n\n디스코드 전용 모델: 없음 (앱 설정 그대로)')
                                    + f"\n\n구글 AI 계정 (앱마다)\n{creds}"
                                    + ('\n\n최근 답 실패\n' + '\n'.join(f'· {a} ({t}): {w}'[:300] for a, (t, w) in LAST_FAIL.items()) if LAST_FAIL else ''), ephemeral=True)
