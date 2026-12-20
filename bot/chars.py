@@ -365,7 +365,7 @@ class App:
             m.GRP_RULE = '\n'.join(x for x in self.grp_rule.split('\n') if not re.search(r'(?i)nsfw', x)) or self.grp_rule
         else:
             m.GRP_RULE = self.grp_rule
-        if nsfw == 'on':                                 # 앱 수위 지침 그대로 (연령 제한 채널에서만, main 에서 확인)
+        if nsfw == 'on':                                 # 앱 수위 지침 그대로 (/수위 로 고른 채널)
             m.sfw, m.sfw_sp = (lambda t: t), (lambda sp: sp)
 
         def wrapped(model_list, system, prompt, *a, **k):
