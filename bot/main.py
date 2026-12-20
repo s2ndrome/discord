@@ -848,7 +848,7 @@ async def cmd_diag(it: discord.Interaction):
         lines += [f'· {mdl} · {nm}: {r}' for mdl, nm, r in res] or ['· (시험할 모델 없음)']
     txt = '\n'.join(lines)
     for i in range(0, min(len(txt), 5700), 1900):
-        await it.followup.send(txt[i:i + 1900], ephemeral=True)
+        await it.followup.send(txt[i:i + 1900], ephemeral=True, suppress_embeds=True)
 
 
 @tree.command(name='사용량', description='오늘 AI 호출 횟수 (초기화: 오늘 횟수를 0으로)')
