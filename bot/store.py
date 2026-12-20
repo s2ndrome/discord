@@ -8,6 +8,7 @@ import os
 import threading
 
 TXT = 'ENC1.'
+NSFW_MODES = {'off': '지침 없음 (기본, 앱 수위 지침은 뺌)', 'soft': '간접 서술 (예전 방식)', 'on': '앱 수위 지침 그대로 (연령 제한 채널에서만)'}
 MEM_MODES = {'full': '전부 (장기 + 최근 기억)', 'summary': '요약만 (장기 기억만)', 'none': '안 씀'}
 
 
@@ -51,6 +52,11 @@ class Store:
     def set_mem(self, cid, mode):
         c = self.d['channels'].setdefault(str(cid), {'chars': [], 'mem': 'summary'})
         c['mem'] = mode if mode in MEM_MODES else 'summary'
+        self.save()
+
+    def set_nsfw(self, cid, mode):
+        c = self.d['channels'].setdefault(str(cid), {'chars': [], 'mem': 'summary'})
+        c['nsfw'] = mode if mode in NSFW_MODES else 'off'
         self.save()
 
     # ------------------------------------------------------------ 사용량 (하루 횟수 · 토큰만, 내용 없음)

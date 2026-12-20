@@ -28,7 +28,7 @@ from discord import app_commands
 
 from . import secrets_src
 from .chars import LOCK, Roster, cred_info
-from .store import MEM_MODES, Store
+from .store import MEM_MODES, NSFW_MODES, Store
 
 logging.basicConfig(level=logging.INFO, format='%(asctime)s %(levelname)s %(message)s')
 logging.getLogger('discord').setLevel(logging.WARNING)
@@ -81,6 +81,13 @@ def locked(fn, *a):
 
 
 # ---------------------------------------------------------------- 채널 · 대화
+def conf_id(ch):
+    """설정이 실제로 저장된 채널 id (스레드는 따로 정한 게 없으면 부모 채널)"""
+    if not store.channel(ch.id) and isinstance(ch, discord.Thread) and store.channel(ch.parent_id):
+        return ch.parent_id
+    return ch.id
+
+
 def conf_for(ch):
     c = store.channel(ch.id)
     if not c and isinstance(ch, discord.Thread):
@@ -344,6 +351,18 @@ def fetch_img(url):
         return r.read(8_000_000)
 
 
+def nsfw_of(ch, conf):
+    """이 채널의 수위 옵션. '켬' 은 디스코드에서 연령 제한 채널로 정한 곳에서만 (아니면 기본으로)"""
+    mode = (conf or {}).get('nsfw') or 'off'
+    if mode == 'on':
+        try:
+            if not ch.is_nsfw():
+                return 'off'
+        except Exception:
+            return 'off'
+    return mode
+
+
 async def speak(ch, conf, c):
     """캐릭터 c 가 한 차례 말함 → 보낸 메시지 수"""
     if over_cap():
@@ -357,7 +376,7 @@ async def speak(ch, conf, c):
             pics = await pics_for(thread, c)
             out, use = await asyncio.to_thread(locked, c.app.speak, c.cid, f'c:{c.key}', info, thread,
                                                conf.get('mem') or 'summary', extra_short(ch), scan,
-                                               (store.d.get('names') or {}).get(c.key, ''), dc_models(c), pics)
+                                               (store.d.get('names') or {}).get(c.key, ''), dc_models(c), pics, nsfw_of(ch, conf))
     except Exception as e:
         warn(f'{c.app.name} 답 못 씀', e)
         return 0
@@ -769,7 +788,7 @@ tree.add_command(grp)
 async def cmd_mem(it: discord.Interaction, mode: app_commands.Choice[str]):
     if not is_owner(it):
         return await deny(it)
-    store.set_mem(it.channel_id, mode.value)
+    store.set_mem(conf_id(it.channel), mode.value)
     await it.response.send_message(f'기억 쓰기: {mode.name}', ephemeral=True)
 
 
@@ -795,6 +814,23 @@ async def cmd_mem_view(it: discord.Interaction):
     await it.response.send_message(chunks[0], ephemeral=True)
     for c_ in chunks[1:5]:
         await it.followup.send(c_, ephemeral=True)
+
+
+@tree.command(name='수위', description='이 채널의 수위 지침 (켬은 연령 제한 채널에서만)')
+@app_commands.rename(mode='수준')
+@app_commands.choices(mode=[app_commands.Choice(name=v, value=k) for k, v in NSFW_MODES.items()])
+async def cmd_nsfw(it: discord.Interaction, mode: app_commands.Choice[str]):
+    if not is_owner(it):
+        return await deny(it)
+    conf = conf_for(it.channel) if it.channel else None
+    if not conf:
+        return await it.response.send_message('이 채널엔 캐릭터가 없어요. 먼저 /캐릭터 넣기 로 넣어 주세요.', ephemeral=True)
+    store.set_nsfw(conf_id(it.channel), mode.value)
+    note = ''
+    if mode.value == 'on' and not getattr(it.channel, 'is_nsfw', lambda: False)():
+        note = ('\n· 이 채널은 연령 제한 채널이 아니라서 지금은 기본(지침 없음)으로 동작해요. '
+                '채널 이름 옆 톱니바퀴 → 개요 → **연령 제한 채널** 을 켜면 그때부터 적용돼요.')
+    await it.response.send_message(f'수위: {mode.name}{note}', ephemeral=True)
 
 
 @tree.command(name='사용량', description='오늘 AI 호출 횟수 (초기화: 오늘 횟수를 0으로)')

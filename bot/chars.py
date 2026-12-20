@@ -282,6 +282,7 @@ class App:
             m.discord_lines = lambda after='': []
         if hasattr(m, 'discord_doc'):
             m.discord_doc = lambda: {}
+        self.grp_rule = m.GRP_RULE                            # 디스코드 문구로 바꾼 원래 규칙 (수위 옵션은 말할 때마다 여기서)
         self.mod = m
 
     def ids(self):
@@ -341,7 +342,7 @@ class App:
         return json.loads(self.mod.unseal(text).decode())
 
     # ------------------------------------------------------------ 말하기
-    def speak(self, cid, ms, info, thread, mem_mode, extra_short, scan, dc_name='', dc_models=None, pics=()):
+    def speak(self, cid, ms, info, thread, mem_mode, extra_short, scan, dc_name='', dc_models=None, pics=(), nsfw='off'):
         """sb_grp_write 그대로 → [('text', 글) | ('photo', jpg)], 사용량"""
         m = self.mod
         cfg, store = self.ctx(cid)
@@ -358,7 +359,13 @@ class App:
             st['short'] += [x for x in [app_recent(m, cfg, store)] if x]
         st['view'] = [{'text': t} for t in scan]         # 로어북 키워드는 디스코드 대화에서 찾음
         m.USAGE.clear()
-        gem = m.gemini
+        gem, sfw0, sfw_sp0 = m.gemini, m.sfw, m.sfw_sp
+        if nsfw != 'soft':                               # 간접 서술 지침 줄 빼기 (기본)
+            m.GRP_RULE = '\n'.join(x for x in self.grp_rule.split('\n') if not re.search(r'(?i)nsfw', x)) or self.grp_rule
+        else:
+            m.GRP_RULE = self.grp_rule
+        if nsfw == 'on':                                 # 앱 수위 지침 그대로 (연령 제한 채널에서만, main 에서 확인)
+            m.sfw, m.sfw_sp = (lambda t: t), (lambda sp: sp)
 
         def wrapped(model_list, system, prompt, *a, **k):
             if pics:                                     # 사람이 올린 사진: 앱 디엠처럼 직접 보여 줌
@@ -375,7 +382,7 @@ class App:
         try:
             msgs = m.sb_grp_write(cfg, st, ms, info, thread)
         finally:
-            m.gemini = gem
+            m.gemini, m.sfw, m.sfw_sp, m.GRP_RULE = gem, sfw0, sfw_sp0, self.grp_rule
         out, pic_left = [], 1
         for x in msgs:
             s = m.STK.sub('', x).strip()                 # 앱 이모티콘은 디스코드에선 안 보냄 (말 중간에 있어도 뺌)
