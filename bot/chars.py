@@ -44,6 +44,7 @@ HUMAN_HOW = '디스코드 서버에 같이 있는 사람이야. {user}와는 다
 HUMAN_OF_HOW = ('{of}의 주인이야 ({of}이(가) 이 사람을 부르는 이름: {of_user}). {user}와는 다른 사람이야. '
                 '너와는 따로 정해진 관계가 없으니 처음 알게 된 사이처럼, 캐릭터 성격대로 대해.')
 CHAR_OTHER_HOW = '디스코드에 같이 있는 {owner}의 캐릭터야 ({app} 쪽). {user}의 캐릭터가 아니야. 따로 정해진 관계가 없으니 처음 알게 된 사이처럼, 캐릭터 성격대로 대해.'
+DSTK = re.compile(r'\[\s*서버스티커\s*=\s*([^\]]{1,40}?)\s*\]')
 PIC_NOTE = ("\n\n# 첨부한 그림\n대화 속 '(… N번 · 첨부)' 표시가 붙은 것들을 순서대로 1번부터 {n}장 첨부했어. "
             "'사진 N번' 은 사람이 디스코드에 올린 실제 사진이야. '스티커 · 이모지 = 그림 N번' 은 디스코드 스티커 · 이모지 그림이야 (실제 사진 아님, 기분 · 반응 표현). "
             "직접 보고 무엇인지 알아본 뒤 그 내용에 맞게 반응해. 안 보이는 걸 지어내지는 마.")
@@ -343,7 +344,7 @@ class App:
         return json.loads(self.mod.unseal(text).decode())
 
     # ------------------------------------------------------------ 말하기
-    def speak(self, cid, ms, info, thread, mem_mode, extra_short, scan, dc_name='', dc_models=None, pics=(), nsfw='off'):
+    def speak(self, cid, ms, info, thread, mem_mode, extra_short, scan, dc_name='', dc_models=None, pics=(), nsfw='off', extra_rule=''):
         """sb_grp_write 그대로 → [('text', 글) | ('photo', jpg)], 사용량"""
         m = self.mod
         cfg, store = self.ctx(cid)
@@ -372,6 +373,8 @@ class App:
             if pics:                                     # 사람이 올린 사진: 앱 디엠처럼 직접 보여 줌
                 k['images'] = list(k.get('images') or []) + list(pics)
                 prompt += PIC_NOTE.format(n=len(pics))
+            if extra_rule:                               # 서버 이모지 · 스티커 쓰는 법
+                prompt += '\n\n# 디스코드 서버 이모지 · 스티커' + extra_rule
             try:
                 return gem(model_list, system, prompt, *a, **k)
             except SystemExit as e:                      # 전부 실패: 오류 종류만 (모델N · 버텍스: HTTP 403 PERMISSION_DENIED 등) 기록
@@ -386,7 +389,12 @@ class App:
             m.gemini, m.sfw, m.sfw_sp, m.GRP_RULE = gem, sfw0, sfw_sp0, self.grp_rule
         out, pic_left = [], 1
         for x in msgs:
-            s = m.STK.sub('', x).strip()                 # 앱 이모티콘은 디스코드에선 안 보냄 (말 중간에 있어도 뺌)
+            dm_ = DSTK.fullmatch(x.strip())
+            if dm_:                                      # 서버 스티커 (한 차례 1개)
+                if not any(k == 'dsticker' for k, _ in out):
+                    out.append(('dsticker', dm_.group(1)))
+                continue
+            s = DSTK.sub('', m.STK.sub('', x)).strip()   # 앱 이모티콘은 디스코드에선 안 보냄 (말 중간에 있어도 뺌)
             pics_here = [pm.group(1).strip() for pm in m.PHOTO.finditer(s)]
             s = re.sub(r'\s{2,}', ' ', m.PHOTO.sub('', s)).strip()      # (사진: …) 는 말 끝 · 중간에 붙어도 떼어 냄
             if s and not m.grp_dup(s, [v for k, v in out if k == 'text']):      # 한 차례 안에서도 같은 말 반복 안 함

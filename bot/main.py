@@ -108,11 +108,14 @@ def entry(msg):
         return None                                   # 다른 봇 · 다른 웹훅은 무시
     text, lid = (msg.clean_content or '').strip(), ''
     imgs, call = [], []
-    if not key:                                       # 서버 이모지 <:이름:id> → :이름: (그림은 따로 보여 줌)
+    if not key:                                       # 사람이 쓴 서버 이모지: 그림도 따로 보여 줌
         emo = list(dict.fromkeys(EMOJI_RE.findall(text)))[:2]
         imgs += [{'kind': 'emoji', 'name': n, 'url': f"https://cdn.discordapp.com/emojis/{i}.{'gif' if a else 'png'}"} for a, n, i in emo]
-        text = EMOJI_RE.sub(lambda m_: f':{m_.group(2)}:', text)
+    text = EMOJI_RE.sub(lambda m_: '{' + m_.group(2) + '}', text)      # 서버 이모지 <:이름:id> → {이름} (캐릭터가 쓰는 모양과 같게)
     raw = text
+    if key and msg.stickers:                          # 캐릭터가 보낸 서버 스티커
+        tag = f"(스티커 '{msg.stickers[0].name}' 보냄)"
+        text = f'{text} {tag}' if text else tag
     if key:
         if msg.attachments and msg.attachments[0].filename.startswith('stk'):
             text, lid = '', 'stk' + str(msg.id)       # 캐릭터가 보낸 이모티콘 (실제 사진 아님)
@@ -276,8 +279,51 @@ async def typing(ch, c):
                 await cm.__aexit__(None, None, None)
 
 
+def fill_emoji(ch, text):
+    """{이름} → 이 서버의 이모지 (없는 이름이면 빼기)"""
+    ems = {e.name.lower(): e for e in getattr(getattr(ch, 'guild', None), 'emojis', ()) if e.available}
+
+    def one(m_):
+        e = ems.get(m_.group(1).lower())
+        return str(e) if e else ''
+    return re.sub(r'\s{2,}', ' ', re.sub(r'\{(\w{2,32})\}', one, text)).strip()
+
+
+def find_sticker(ch, name):
+    sts = [x for x in getattr(getattr(ch, 'guild', None), 'stickers', ()) if x.available]
+    n = name.strip().lower()
+    return (next((x for x in sts if x.name.lower() == n), None) or next((x for x in sts if n in x.name.lower() or x.name.lower() in n), None))
+
+
+def server_rule(ch, c):
+    """이 서버 이모지 · 스티커를 쓰는 법 (말하는 차례마다 프롬프트 끝에 붙임)"""
+    g = getattr(ch, 'guild', None)
+    if not g:
+        return ''
+    ems = [e.name for e in g.emojis if e.available][:60]
+    sts = [x for x in g.stickers if x.available][:30] if bot_chan(ch, c) else []      # 스티커는 봇으로 말할 때만 (웹훅은 못 보냄)
+    out = ''
+    if ems:
+        out += ("\n- 이 디스코드 서버의 이모지를 쓸 수 있어: 문장 안에 {이름} 처럼 중괄호로 써 (예: 진짜 웃기다 {" + ems[0] + "}). "
+                f"쓸 수 있는 이름은 이것뿐: {', '.join(ems)}. 가끔, 어울릴 때만. 대화 속 {{이름}} 도 서버 이모지야.")
+    if sts:
+        names = ', '.join(x.name + (f'({x.emoji})' if getattr(x, 'emoji', '') else '') for x in sts)
+        out += ("\n- 이 서버의 스티커를 보낼 수 있어: 메시지 한 줄을 통째로 [서버스티커=이름] 으로 써 (다른 글과 섞지 말고). "
+                f"쓸 수 있는 이름: {names}. 아주 가끔, 정말 어울릴 때만.")
+    return out
+
+
 async def send(ch, c, kind, v):
+    if kind == 'text':
+        v = fill_emoji(ch, v)
+        if not v:
+            return
     bc = bot_chan(ch, c)
+    if kind == 'dsticker':                           # 서버 스티커: 봇으로만 보낼 수 있음 (웹훅은 안 됨 → 건너뜀)
+        st_ = find_sticker(ch, v)
+        if bc and st_:
+            await bc.send(stickers=[st_])
+        return
     if bc:
         file = discord.File(io.BytesIO(v), filename='stk.png' if kind == 'sticker' else 'photo.jpg') if kind != 'text' else None
         try:
@@ -336,7 +382,7 @@ async def pics_for(thread, c):
         n = len(pics)
         label.setdefault(id(d), []).append(f'사진 {n}번' if a['kind'] == 'photo' else
                                            f"스티커 '{a['name']}' = 그림 {n}번 (실제 사진 아님)" if a['kind'] == 'sticker' else
-                                           f":{a['name']}: 이모지 = 그림 {n}번 (실제 사진 아님)")
+                                           '{' + a['name'] + '}' + f" 이모지 = 그림 {n}번 (실제 사진 아님)")
     for d in thread:
         if id(d) in label:
             d['text'] = f"({', '.join(label[id(d)])} · 첨부)" + (' ' + d['raw'] if d.get('raw') else '')
@@ -370,7 +416,8 @@ async def speak(ch, conf, c):
             pics = await pics_for(thread, c)
             out, use = await asyncio.to_thread(locked, c.app.speak, c.cid, f'c:{c.key}', info, thread,
                                                conf.get('mem') or 'summary', extra_short(ch), scan,
-                                               (store.d.get('names') or {}).get(c.key, ''), dc_models(c), pics, nsfw)
+                                               (store.d.get('names') or {}).get(c.key, ''), dc_models(c), pics, nsfw,
+                                               server_rule(ch, c))
     except Exception as e:
         warn(f'{c.app.name} 답 못 씀', e)
         return 0
