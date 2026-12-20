@@ -351,15 +351,27 @@ def fetch_img(url):
         return r.read(8_000_000)
 
 
-def nsfw_of(ch, conf):
+async def is_nsfw(ch):
+    """연령 제한 채널인지 (봇이 기억한 정보가 늦을 수 있어서, 아니라고 나오면 디스코드에서 새로 받아 다시 봄)"""
+    try:
+        if ch.is_nsfw():
+            return True
+    except Exception:
+        pass
+    try:
+        fresh = await client.fetch_channel(ch.id)
+        if isinstance(fresh, discord.Thread):
+            fresh = fresh.parent or await client.fetch_channel(fresh.parent_id)
+        return bool(fresh.is_nsfw())
+    except (discord.HTTPException, AttributeError):
+        return False
+
+
+async def nsfw_of(ch, conf):
     """이 채널의 수위 옵션. '켬' 은 디스코드에서 연령 제한 채널로 정한 곳에서만 (아니면 기본으로)"""
     mode = (conf or {}).get('nsfw') or 'off'
-    if mode == 'on':
-        try:
-            if not ch.is_nsfw():
-                return 'off'
-        except Exception:
-            return 'off'
+    if mode == 'on' and not await is_nsfw(ch):
+        return 'off'
     return mode
 
 
@@ -371,12 +383,13 @@ async def speak(ch, conf, c):
     chars = active(conf)
     info = build_info(ch, chars, thread, c)
     scan = [d['text'] for d in thread[-8:] if d['text']]
+    nsfw = await nsfw_of(ch, conf)
     try:
         async with typing(ch, c):
             pics = await pics_for(thread, c)
             out, use = await asyncio.to_thread(locked, c.app.speak, c.cid, f'c:{c.key}', info, thread,
                                                conf.get('mem') or 'summary', extra_short(ch), scan,
-                                               (store.d.get('names') or {}).get(c.key, ''), dc_models(c), pics, nsfw_of(ch, conf))
+                                               (store.d.get('names') or {}).get(c.key, ''), dc_models(c), pics, nsfw)
     except Exception as e:
         warn(f'{c.app.name} 답 못 씀', e)
         return 0
@@ -826,11 +839,12 @@ async def cmd_nsfw(it: discord.Interaction, mode: app_commands.Choice[str]):
     if not conf:
         return await it.response.send_message('이 채널엔 캐릭터가 없어요. 먼저 /캐릭터 넣기 로 넣어 주세요.', ephemeral=True)
     store.set_nsfw(conf_id(it.channel), mode.value)
+    await it.response.defer(ephemeral=True)         # 채널 정보를 새로 받아 보는 데 잠깐 걸릴 수 있음
     note = ''
-    if mode.value == 'on' and not getattr(it.channel, 'is_nsfw', lambda: False)():
+    if mode.value == 'on' and not await is_nsfw(it.channel):
         note = ('\n· 이 채널은 연령 제한 채널이 아니라서 지금은 기본(지침 없음)으로 동작해요. '
                 '채널 이름 옆 톱니바퀴 → 개요 → **연령 제한 채널** 을 켜면 그때부터 적용돼요.')
-    await it.response.send_message(f'수위: {mode.name}{note}', ephemeral=True)
+    await it.followup.send(f'수위: {mode.name}{note}' + ('\n· 연령 제한 채널 확인됨: 지금부터 적용돼요' if mode.value == 'on' and not note else ''), ephemeral=True)
 
 
 @tree.command(name='진단', description='캐릭터마다 AI 접속 시험 (짧은 호출 몇 번, 나만 보임)')
