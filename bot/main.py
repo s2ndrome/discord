@@ -770,11 +770,16 @@ async def cmd_mem_view(it: discord.Interaction):
         await it.followup.send(c_, ephemeral=True)
 
 
-@tree.command(name='사용량', description='오늘 AI 호출 횟수')
-async def cmd_use(it: discord.Interaction):
+@tree.command(name='사용량', description='오늘 AI 호출 횟수 (초기화: 오늘 횟수를 0으로)')
+@app_commands.rename(reset='초기화')
+async def cmd_use(it: discord.Interaction, reset: bool = False):
     if not is_owner(it):
         return await deny(it)
     await it.response.defer(ephemeral=True)          # 계정 정보 읽는 데 몇 초 걸릴 수 있음
+    if reset:                                        # 오늘 횟수 · 토큰 0으로 (한도 다 썼을 때 다시 쓰기)
+        store.d['usage'].pop(today(), None)
+        NOTED.discard(today())
+        store.save()
     u = store.d['usage'].get(today()) or {}
     ms = sorted((u.get('models') or {}).items(), key=lambda x: -x[1])
     mline = '\n'.join(f'· {m}: {n}번' for m, n in ms) or '· (아직 없음)'
@@ -783,7 +788,7 @@ async def cmd_use(it: discord.Interaction):
     except Exception as e:
         creds = f'· (못 읽음: {type(e).__name__})'
     setl = '\n'.join(f"· {dname(roster.chars[k])}: {', '.join(v)}" for k, v in (store.d.get('dc_models') or {}).items() if k in roster.chars)
-    await it.followup.send(f"오늘 {u.get('n', 0)} / {DAILY_MAX}번 · 입력 {u.get('in', 0):,} · 출력 {u.get('out', 0):,} · "
+    await it.followup.send(('오늘 횟수를 0으로 돌렸어요.\n\n' if reset else '') + f"오늘 {u.get('n', 0)} / {DAILY_MAX}번 · 입력 {u.get('in', 0):,} · 출력 {u.get('out', 0):,} · "
                                    f"생각 {u.get('think', 0):,} 토큰 · 실패 {u.get('fail', 0)}\n\n모델별 (성공한 호출)\n{mline}"
                                    + (f"\n\n디스코드 전용 모델\n{setl}" if setl else '\n\n디스코드 전용 모델: 없음 (앱 설정 그대로)')
                                    + f"\n\n구글 AI 계정 (앱마다)\n{creds}", ephemeral=True)
