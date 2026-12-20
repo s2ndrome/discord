@@ -926,6 +926,80 @@ async def cmd_room_rule(it: discord.Interaction):
     await it.response.send_modal(RoomRule(conf_id(it.channel), str(conf.get('nsfw_text') or '')))
 
 
+# ---------------------------------------------------------------- 음성채팅 (들어가 있기만. 듣기 · 말하기는 아직 없음)
+vgrp = app_commands.Group(name='음성', description='캐릭터가 음성채팅에 들어가기 · 나가기')
+
+
+async def ac_bots(it, cur):
+    return [app_commands.Choice(name=char_label(roster.chars[k])[:100], value=k) for k in CHAR_BOTS
+            if k in roster.chars and cur in char_label(roster.chars[k])][:25]
+
+
+@vgrp.command(name='들어가기', description='지금 내가 있는 음성채팅에 캐릭터 들어오기 (전용 봇 · 대표봇이 있는 캐릭터만)')
+@app_commands.rename(key='캐릭터')
+@app_commands.autocomplete(key=ac_bots)
+async def cmd_vjoin(it: discord.Interaction, key: str):
+    if not is_owner(it):
+        return await deny(it)
+    cb, c = CHAR_BOTS.get(key), roster.chars.get(key)
+    if not cb or not c or not cb.is_ready():
+        return await it.response.send_message('이 캐릭터는 자기 봇이 없어요 (웹훅으로 말하는 캐릭터는 음성채팅에 못 들어가요). '
+                                              '전용 봇을 만들거나 /캐릭터 대표봇 으로 정해 주세요.', ephemeral=True)
+    v = getattr(it.user, 'voice', None)
+    if not v or not v.channel:
+        return await it.response.send_message('먼저 음성채팅에 들어간 다음 써 주세요.', ephemeral=True)
+    await it.response.defer(ephemeral=True)
+    g = cb.get_guild(it.guild_id)
+    vch = g.get_channel(v.channel.id) if g else None
+    if not vch:
+        return await it.followup.send('이 캐릭터 봇이 그 채널을 못 봐요 (서버에 초대됐는지 · 채널 권한을 확인해 주세요).', ephemeral=True)
+    try:
+        if g.voice_client:
+            await g.voice_client.move_to(vch)
+        else:
+            await vch.connect(self_deaf=True, timeout=30)          # 못 들으니까 헤드셋 끔 상태로
+    except Exception as e:
+        warn('음성채팅 못 들어감', e)
+        return await it.followup.send(f'못 들어갔어요 ({type(e).__name__}). 그 채널의 연결 · 말하기 권한을 확인해 주세요.', ephemeral=True)
+    await it.followup.send(f'{dname(c)} 들어왔어요. 사람이 다 나가면 알아서 나가요.', ephemeral=True)
+
+
+@vgrp.command(name='나가기', description='캐릭터를 음성채팅에서 내보내기 (비우면 전부)')
+@app_commands.rename(key='캐릭터')
+@app_commands.autocomplete(key=ac_bots)
+async def cmd_vleave(it: discord.Interaction, key: str = ''):
+    if not is_owner(it):
+        return await deny(it)
+    await it.response.defer(ephemeral=True)
+    n = 0
+    for k, cb in list(CHAR_BOTS.items()):
+        if key and k != key:
+            continue
+        g = cb.get_guild(it.guild_id) if cb.is_ready() else None
+        if g and g.voice_client:
+            with contextlib.suppress(Exception):
+                await g.voice_client.disconnect(force=True)
+                n += 1
+    await it.followup.send(f'{n}명 나갔어요.' if n else '음성채팅에 있는 캐릭터가 없어요.', ephemeral=True)
+
+
+async def voice_loop():
+    """음성채팅에 사람이 없으면 캐릭터 봇이 나감 (1분마다 봄)"""
+    while True:
+        await asyncio.sleep(60)
+        bots = {cb.user.id for cb in CHAR_BOTS.values() if cb.user} | set(BOT_OWNER)
+        for cb in {id(x): x for x in CHAR_BOTS.values()}.values():
+            for vc in list(getattr(cb, 'voice_clients', [])):
+                try:
+                    if not [u for u in vc.channel.voice_states if u not in bots]:
+                        await vc.disconnect(force=True)
+                except Exception as e:
+                    warn('음성채팅 나가기 실패', e)
+
+
+tree.add_command(vgrp)
+
+
 @tree.command(name='사용량', description='오늘 AI 호출 횟수 (초기화: 오늘 횟수를 0으로)')
 @app_commands.rename(reset='초기화')
 async def cmd_use(it: discord.Interaction, reset: bool = False):
@@ -1054,7 +1128,7 @@ async def fit_bot(key):
 
 
 async def run_char_bot(key, token):
-    cb = discord.Client(intents=discord.Intents(guilds=True), allowed_mentions=discord.AllowedMentions.none())
+    cb = discord.Client(intents=discord.Intents(guilds=True, voice_states=True), allowed_mentions=discord.AllowedMentions.none())
 
     @cb.event
     async def on_ready():
@@ -1137,6 +1211,7 @@ async def on_ready():
         asyncio.create_task(refresh_loop())
         asyncio.create_task(export_loop())
         asyncio.create_task(start_char_bots())
+        asyncio.create_task(voice_loop())
     use_main_bot()
     if store.d.get('main_char'):
         asyncio.create_task(fit_bot(store.d['main_char']))
