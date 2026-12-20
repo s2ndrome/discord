@@ -942,13 +942,12 @@ async def ac_bots(it, cur):
             if k in roster.chars and cur in char_label(roster.chars[k])][:25]
 
 
-@vgrp.command(name='들어가기', description='지금 내가 있는 음성채팅에 캐릭터 들어오기 (전용 봇 · 대표봇이 있는 캐릭터만)')
+@vgrp.command(name='들어가기', description='지금 내가 있는 음성채팅에 캐릭터 들어오기 (누구나 · 전용 봇 · 대표봇이 있는 캐릭터만)')
 @app_commands.rename(key='캐릭터', read='읽기')
 @app_commands.describe(read='이 채널에서 캐릭터가 한 말을 목소리로 읽기 (기본 켬)')
 @app_commands.autocomplete(key=ac_bots)
 async def cmd_vjoin(it: discord.Interaction, key: str, read: bool = True):
-    if not is_owner(it):
-        return await deny(it)
+    # 서버에 있는 누구나 (친구도) 쓸 수 있음
     cb, c = CHAR_BOTS.get(key), roster.chars.get(key)
     if not cb or not c or not cb.is_ready():
         return await it.response.send_message('이 캐릭터는 자기 봇이 없어요 (웹훅으로 말하는 캐릭터는 음성채팅에 못 들어가요). '
@@ -983,8 +982,7 @@ async def cmd_vjoin(it: discord.Interaction, key: str, read: bool = True):
 @app_commands.rename(key='캐릭터')
 @app_commands.autocomplete(key=ac_bots)
 async def cmd_vleave(it: discord.Interaction, key: str = ''):
-    if not is_owner(it):
-        return await deny(it)
+    # 서버에 있는 누구나 (친구도) 쓸 수 있음
     await it.response.defer(ephemeral=True)
     n = 0
     for k, cb in list(CHAR_BOTS.items()):
