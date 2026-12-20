@@ -359,11 +359,19 @@ class App:
         st['view'] = [{'text': t} for t in scan]         # 로어북 키워드는 디스코드 대화에서 찾음
         m.USAGE.clear()
         gem = m.gemini
-        if pics:                                         # 사람이 올린 사진: 앱 디엠처럼 직접 보여 줌
-            def with_pics(model_list, system, prompt, *a, **k):
+
+        def wrapped(model_list, system, prompt, *a, **k):
+            if pics:                                     # 사람이 올린 사진: 앱 디엠처럼 직접 보여 줌
                 k['images'] = list(k.get('images') or []) + list(pics)
-                return gem(model_list, system, prompt + PIC_NOTE.format(n=len(pics)), *a, **k)
-            m.gemini = with_pics
+                prompt += PIC_NOTE.format(n=len(pics))
+            try:
+                return gem(model_list, system, prompt, *a, **k)
+            except SystemExit as e:                      # 전부 실패: 오류 종류만 (모델N · 버텍스: HTTP 403 PERMISSION_DENIED 등) 기록
+                for ln in str(e).split('\n')[1:4]:
+                    if ln.strip():
+                        m.USAGE.append({'model': '?', 'fail': ln.strip()[:80]})
+                raise
+        m.gemini = wrapped
         try:
             msgs = m.sb_grp_write(cfg, st, ms, info, thread)
         finally:

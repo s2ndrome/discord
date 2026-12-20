@@ -64,6 +64,7 @@ EMOJI_RE = re.compile(r'<(a?):(\w{2,32}):(\d{5,25})>')
 HOOKS = {}               # (채널 id, 캐릭터 key) → Webhook
 CH = {}                  # 채널 id → 진행 상태
 NOTED = set()
+LAST_FAIL = {}           # 앱 → (시각, 실패 이유들) 최근 것 (/사용량 에 보임)
 
 
 def today():
@@ -191,6 +192,11 @@ def avatar(c):
         raw = base64.b64decode(b)
         return raw, hashlib.sha1(raw).hexdigest()[:12]
     return c.avatar, c.avatar_hash
+
+
+def talk(c):
+    """말 수: 안 불렸을 때 답할 확률 (/캐릭터 말수, 기본 55%)"""
+    return int((store.d.get('talk') or {}).get(c.key, 55)) / 100
 
 
 def dc_models(c):
@@ -353,9 +359,13 @@ async def speak(ch, conf, c):
                                                conf.get('mem') or 'summary', extra_short(ch), scan,
                                                (store.d.get('names') or {}).get(c.key, ''), dc_models(c), pics)
     except Exception as e:
-        warn('답 못 씀', e)
+        warn(f'{c.app.name} 답 못 씀', e)
         return 0
     store.add_usage(today(), use)
+    if not out:                                      # AI 실패 (키 · 권한 · 모델) 또는 빈 답 → 로그에 앱 이름 · 실패 수만
+        why = sorted({str(x.get('fail'))[:80] for x in use if isinstance(x, dict) and x.get('fail')})
+        log.warning('[%s 답 없음] 실패 %s', c.app.name, ', '.join(why) or '이유 모름 (빈 답이거나 키 · 권한 문제)')
+        LAST_FAIL[c.app.name] = (datetime.now(KST).strftime('%m-%d %H:%M'), ', '.join(why) or '이유 모름 (빈 답)')
     n = 0
     for i, (kind, v) in enumerate(out):
         if i:
@@ -387,7 +397,7 @@ async def round_(ch, st):
         return
     txt = ' '.join(tail)
     called = [c for c in chars if c.key in calls or c.called(txt, dname(c))]
-    resp = called or [c for c in chars if random.random() < 0.55] or [random.choice(chars)]
+    resp = called or [c for c in chars if random.random() < talk(c)] or [random.choices(chars, [talk(c) + 0.05 for c in chars])[0]]
     random.shuffle(resp)
     for i, c in enumerate(resp):
         if st['dirty']:
@@ -412,7 +422,7 @@ async def round_(ch, st):
         if not pool:
             break
         await asyncio.sleep(random.uniform(2, 6))
-        await speak(ch, conf, random.choice(pool))
+        await speak(ch, conf, random.choices(pool, [talk(c) + 0.05 for c in pool])[0])
     await keep_recent(ch, chars)
     await summarize(ch, chars)
 
@@ -706,6 +716,23 @@ async def cmd_avatar(it: discord.Interaction, key: str, pic: discord.Attachment 
                            ephemeral=True)
 
 
+@grp.command(name='말수', description='이름을 안 불렀을 때 이 캐릭터가 끼어들 확률 (0~100, 기본 55)')
+@app_commands.rename(key='캐릭터', pct='퍼센트')
+@app_commands.autocomplete(key=ac_all)
+async def cmd_talk(it: discord.Interaction, key: str, pct: app_commands.Range[int, 0, 100] = 55):
+    if not is_owner(it):
+        return await deny(it)
+    if key not in roster.chars:
+        return await it.response.send_message('그런 캐릭터가 없어요. 목록에서 골라 주세요.', ephemeral=True)
+    t_ = store.d.setdefault('talk', {})
+    if pct == 55:
+        t_.pop(key, None)
+    else:
+        t_[key] = pct
+    store.save()
+    await it.response.send_message(f'{dname(roster.chars[key])} 말 수: {pct}% (이름을 부르면 항상 답해요)', ephemeral=True)
+
+
 @grp.command(name='대표봇', description='이 봇(명령 받는 봇)이 직접 이 캐릭터로 말하기 (프사 · 별명도 그 캐릭터로. 비우면 끔)')
 @app_commands.rename(key='캐릭터')
 @app_commands.autocomplete(key=ac_all)
@@ -791,7 +818,8 @@ async def cmd_use(it: discord.Interaction, reset: bool = False):
     await it.followup.send(('오늘 횟수를 0으로 돌렸어요.\n\n' if reset else '') + f"오늘 {u.get('n', 0)} / {DAILY_MAX}번 · 입력 {u.get('in', 0):,} · 출력 {u.get('out', 0):,} · "
                                    f"생각 {u.get('think', 0):,} 토큰 · 실패 {u.get('fail', 0)}\n\n모델별 (성공한 호출)\n{mline}"
                                    + (f"\n\n디스코드 전용 모델\n{setl}" if setl else '\n\n디스코드 전용 모델: 없음 (앱 설정 그대로)')
-                                   + f"\n\n구글 AI 계정 (앱마다)\n{creds}", ephemeral=True)
+                                   + f"\n\n구글 AI 계정 (앱마다)\n{creds}"
+                                   + ('\n\n최근 답 실패\n' + '\n'.join(f'· {a} ({t}): {w}'[:300] for a, (t, w) in LAST_FAIL.items()) if LAST_FAIL else ''), ephemeral=True)
 
 
 @tree.error
