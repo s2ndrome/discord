@@ -833,6 +833,24 @@ async def cmd_nsfw(it: discord.Interaction, mode: app_commands.Choice[str]):
     await it.response.send_message(f'수위: {mode.name}{note}', ephemeral=True)
 
 
+@tree.command(name='진단', description='캐릭터마다 AI 접속 시험 (짧은 호출 몇 번, 나만 보임)')
+async def cmd_diag(it: discord.Interaction):
+    if not is_owner(it):
+        return await deny(it)
+    await it.response.defer(ephemeral=True)
+    lines = []
+    for c in roster.chars.values():
+        try:
+            res = await asyncio.to_thread(locked, c.app.diagnose, c.cid, dc_models(c))
+        except Exception as e:
+            res = [('-', '-', type(e).__name__)]
+        lines.append(f'**{dname(c)}** ({c.app.name})')
+        lines += [f'· {mdl} · {nm}: {r}' for mdl, nm, r in res] or ['· (시험할 모델 없음)']
+    txt = '\n'.join(lines)
+    for i in range(0, min(len(txt), 5700), 1900):
+        await it.followup.send(txt[i:i + 1900], ephemeral=True)
+
+
 @tree.command(name='사용량', description='오늘 AI 호출 횟수 (초기화: 오늘 횟수를 0으로)')
 @app_commands.rename(reset='초기화')
 async def cmd_use(it: discord.Interaction, reset: bool = False):

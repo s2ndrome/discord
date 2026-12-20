@@ -17,6 +17,7 @@ import re
 import subprocess
 import threading
 import time
+import urllib.error
 import urllib.parse
 import urllib.request
 from datetime import datetime, timedelta
@@ -400,6 +401,40 @@ class App:
         use = list(m.USAGE)
         m.USAGE.clear()
         return out, use
+
+    def diagnose(self, cid, dc_models=None):
+        """AI 접속 시험: 모델마다 짧은 호출 한 번 → [(모델, 접속, 결과)] (오류는 구글이 준 문구 앞부분만, 대화 내용 없음)"""
+        m = self.mod
+        cfg, _ = self.ctx(cid)
+        cfg = dc_model_cfg(cfg, dc_models)
+        out = []
+        try:
+            keys = m.api_keys()
+        except (SystemExit, Exception) as e:
+            return [('-', '-', f'키 없음: {str(e)[:150] or type(e).__name__}')]
+        for model in m.models(cfg, 'light')[:3]:
+            for name, kind, cred in keys[:3]:
+                if model.startswith('claude-') and kind != 'vertex':
+                    continue
+                url, head = m.endpoint(kind, cred, model)
+                body = {'contents': [{'role': 'user', 'parts': [{'text': 'ping'}]}], 'generationConfig': {'maxOutputTokens': 8}}
+                req = urllib.request.Request(url, data=json.dumps(body).encode(), method='POST',
+                                             headers={'Content-Type': 'application/json', **head})
+                try:
+                    with urllib.request.urlopen(req, timeout=30) as r:
+                        r.read()
+                    res = '성공'
+                except urllib.error.HTTPError as e:
+                    try:
+                        err = json.loads(e.read().decode()).get('error') or {}
+                        msg = f"{err.get('status', '')} {err.get('message', '')}".strip()
+                    except Exception:
+                        msg = ''
+                    res = f'HTTP {e.code} {msg}'[:300]
+                except Exception as e:
+                    res = type(e).__name__
+                out.append((model, name, res))
+        return out
 
     def summarize(self, cid, ch_name, lines, dc_models=None):
         """디스코드 대화 한 구간 요약 (앱의 make_memory 와 같은 식)"""
