@@ -1,0 +1,11 @@
+{
+ "apps": {
+  "t": "ok",
+  "cotalk": "ok"
+ },
+ "code": "talk 서버",
+ "chars": 2,
+ "talk_put": "아직",
+ "version": "",
+ "at": "12-22 21:13"
+}
