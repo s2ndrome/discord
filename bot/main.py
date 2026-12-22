@@ -328,21 +328,45 @@ def room_rule(conf):
     return ('\n\n# 이 방의 수위 지침 (방 주인이 직접 정함. 이 방에서는 이 지침을 따라)\n' + t) if t else ''
 
 
-MD_RULE = ('\n- 디스코드 글씨 꾸미기를 쓸 수 있어 (메시지 한 줄 맨 앞에):'
-           ' "# 글" 아주 큰 글씨, "## 글" 큰 글씨, "### 글" 조금 큰 글씨, "-# 글" 작고 흐린 글씨 (속삭임 · 혼잣말 · 덧붙이는 말).'
-           ' 문장 안에서는 **굵게**, ~~취소선~~, ||스포일러|| 도 돼.'
-           ' 소리 지르거나 강조할 때, 작게 중얼거릴 때처럼 어울릴 때만 가끔 써. 모든 메시지에 쓰지는 마.'
-           ' 행동 묘사용 *별표* 는 여전히 쓰지 마.')
+MD_LEVELS = {0: '안 씀', 1: '아주 가끔', 2: '가끔 (기본)', 3: '자주'}
+MD_KEEP = {0: 0.0, 1: 0.35, 2: 0.75, 3: 1.0}           # 꾸민 메시지를 그대로 둘 확률 (나머지는 꾸밈만 떼고 보냄)
+MD_HOW = {1: '정말 감정이 클 때만 아주 드물게 (열 번 중 한 번도 안 되게)', 2: '소리 지르거나 강조할 때, 작게 중얼거릴 때처럼 어울릴 때만 가끔. 모든 메시지에 쓰지는 마',
+          3: '캐릭터 말투의 일부처럼 자주 써도 돼 (그래도 매 메시지는 아니게)'}
+MD_RX = re.compile(r'^\s*(?:#{1,3}|-#)\s+')
+
+
+def md_level(c):
+    return int((store.d.get('md') or {}).get(c.key, 2))
+
+
+def md_rule(c):
+    lv = md_level(c)
+    if not lv:
+        return '\n- 디스코드 글씨 꾸미기(# 큰 글씨, -# 작은 글씨, **굵게**, ~~취소선~~, ||스포일러||)는 쓰지 마. 평범한 글로만.'
+    return ('\n- 디스코드 글씨 꾸미기를 쓸 수 있어 (메시지 한 줄 맨 앞에):'
+            ' "# 글" 아주 큰 글씨, "## 글" 큰 글씨, "### 글" 조금 큰 글씨, "-# 글" 작고 흐린 글씨 (속삭임 · 혼잣말 · 덧붙이는 말).'
+            ' 문장 안에서는 **굵게**, ~~취소선~~, ||스포일러|| 도 돼. 얼마나: ' + MD_HOW[lv] + '.'
+            ' 행동 묘사용 *별표* 는 여전히 쓰지 마.')
+
+
+def md_fit(c, v):
+    """설정보다 자주 꾸미면 꾸밈만 떼고 보냄 (안 씀이면 늘 뗌)"""
+    if not (MD_RX.match(v) or re.search(r'\*\*|~~|\|\|', v)):
+        return v
+    if random.random() < MD_KEEP[md_level(c)]:
+        return v
+    v = MD_RX.sub('', v)
+    return re.sub(r'\*\*(.+?)\*\*|~~(.+?)~~|\|\|(.+?)\|\|', lambda m: m.group(1) or m.group(2) or m.group(3) or '', v).strip()
 
 
 def server_rule(ch, c):
     """글씨 꾸미기 · 이 서버 이모지 · 스티커를 쓰는 법 (말하는 차례마다 프롬프트 끝에 붙임)"""
     g = getattr(ch, 'guild', None)
     if not g:
-        return MD_RULE
+        return md_rule(c)
     ems = [e.name for e in g.emojis if e.available][:60]
     sts = [x for x in g.stickers if x.available][:30] if bot_chan(ch, c) else []      # 스티커는 봇으로 말할 때만 (웹훅은 못 보냄)
-    out = MD_RULE
+    out = md_rule(c)
     if ems:
         out += ("\n- 이 디스코드 서버의 이모지를 쓸 수 있어: 문장 안에 {이름} 처럼 중괄호로 써 (예: 진짜 웃기다 {" + ems[0] + "}). "
                 f"쓸 수 있는 이름은 이것뿐: {', '.join(ems)}. 가끔, 어울릴 때만. 대화 속 {{이름}} 도 서버 이모지야.")
@@ -355,7 +379,7 @@ def server_rule(ch, c):
 
 async def send(ch, c, kind, v):
     if kind == 'text':
-        v = fill_emoji(ch, v)
+        v = fill_emoji(ch, md_fit(c, v))
         if not v:
             return
     bc = bot_chan(ch, c)
@@ -953,6 +977,24 @@ async def cmd_talk(it: discord.Interaction, key: str, pct: app_commands.Range[in
         t_[key] = pct
     store.save()
     await it.response.send_message(f'{dname(roster.chars[key])} 말 수: {pct}% (이름을 부르면 항상 답해요)', ephemeral=True)
+
+
+@grp.command(name='꾸미기', description='이 캐릭터가 # 큰 글씨 · -# 작은 글씨 · **굵게** 같은 글씨 꾸미기를 얼마나 쓸지')
+@app_commands.rename(key='캐릭터', lv='빈도')
+@app_commands.choices(lv=[app_commands.Choice(name=v, value=k) for k, v in MD_LEVELS.items()])
+@app_commands.autocomplete(key=ac_all)
+async def cmd_md(it: discord.Interaction, key: str, lv: app_commands.Choice[int]):
+    if not is_owner(it):
+        return await deny(it)
+    if key not in roster.chars:
+        return await it.response.send_message('그런 캐릭터가 없어요. 목록에서 골라 주세요.', ephemeral=True)
+    m_ = store.d.setdefault('md', {})
+    if lv.value == 2:
+        m_.pop(key, None)
+    else:
+        m_[key] = lv.value
+    store.save()
+    await it.response.send_message(f'{dname(roster.chars[key])} 글씨 꾸미기: {MD_LEVELS[lv.value]}', ephemeral=True)
 
 
 @grp.command(name='대표봇', description='이 봇(명령 받는 봇)이 직접 이 캐릭터로 말하기 (프사 · 별명도 그 캐릭터로. 비우면 끔)')
