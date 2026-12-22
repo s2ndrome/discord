@@ -28,7 +28,7 @@ import discord
 from discord import app_commands
 
 from . import secrets_src
-from .chars import LOCK, SYNC_NOTE, VOICES, Roster, cred_info, sync_files, talk_dispatch, talk_put, tts
+from .chars import LOCK, SYNC_NOTE, SYNC_OK, VOICES, Roster, cred_info, sync_files, talk_dispatch, talk_put, tts
 from .store import MEM_MODES, NSFW_MODES, Store
 
 logging.basicConfig(level=logging.INFO, format='%(asctime)s %(levelname)s %(message)s')
@@ -583,6 +583,9 @@ def talk_export_once():
         if talk_put(c.app.name, p, body):
             sent[key] = h
             n += 1
+            TALK_PUT_N[0] += 1
+        else:
+            TALK_PUT_N[1] += 1
     if n:
         store.save()
 
@@ -1428,6 +1431,36 @@ async def export_loop():
             await asyncio.to_thread(export_once, token)
         except Exception as e:
             warn('디스코드 기억 못 올림', e)
+        try:
+            await asyncio.to_thread(status_once, token)
+        except Exception as e:
+            warn('상태 파일 못 올림', e)
+
+
+TALK_PUT_N = [0, 0]      # talk 서버에 디스코드 기억 넣기 [성공, 실패]
+
+
+def status_once(token):
+    """봇 상태 (연결 됐는지만, 대화 내용 · 키 없음) → 이 저장소 data/status.json. 바뀌었을 때만"""
+    st_ = {'apps': {n: (SYNC_NOTE.get(n) or ('ok' if n in SYNC_OK else '아직')) for n in roster.apps},
+           'code': SYNC_OK.get('code', '?'), 'chars': len(roster.chars),
+           'talk_put': 'ok' if TALK_PUT_N[0] and not TALK_PUT_N[1] else (f'실패 {TALK_PUT_N[1]}' if TALK_PUT_N[1] else '아직'),
+           'version': os.popen('git -C /opt/cotalk-discord rev-parse --short HEAD 2>/dev/null').read().strip()}
+    h = hashlib.sha1(json.dumps(st_, sort_keys=True).encode()).hexdigest()
+    if store.d.get('status_sent') == h:
+        return
+    url = f'https://api.github.com/repos/{EXPORT_REPO}/contents/data/status.json'
+    try:
+        sha = gh(token, 'GET', url + '?ref=main').get('sha')
+    except urllib.error.HTTPError as e:
+        if e.code != 404:
+            raise
+        sha = None
+    body = json.dumps(dict(st_, at=datetime.now(KST).strftime('%m-%d %H:%M')), ensure_ascii=False, indent=1)
+    gh(token, 'PUT', url, dict({'message': 'bot status', 'branch': 'main', 'content': base64.b64encode(body.encode()).decode()},
+                               **({'sha': sha} if sha else {})))
+    store.d['status_sent'] = h
+    store.save()
 
 
 # ---------------------------------------------------------------- 캐릭터 전용 봇 (있으면 웹훅 대신)

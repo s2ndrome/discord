@@ -69,6 +69,7 @@ def gh_header():
 
 
 SYNC_NOTE = {}       # 앱 → 마지막으로 못 받은 이유 (/진단 에 보임)
+SYNC_OK = {}         # 앱 → 마지막으로 잘 받은 때 · 코드 출처 (상태 파일에)
 
 
 def sync_code(state_dir):
@@ -92,6 +93,7 @@ def sync_code(state_dir):
         except Exception as e:
             log.info('[앱 코드를 talk 서버에서 못 받음] %s %s', a, str(e) if isinstance(e, RuntimeError) else type(e).__name__)
             ok = False
+    SYNC_OK['code'] = 'talk 서버' if ok else 'talk 저장소(예비)'
     if not ok:
         sync_code_git(state_dir)
     return root
@@ -237,6 +239,7 @@ def sync_app(name, root, code_root):
                     want += [x['path'] for x in ls(d['path']) if x['type'] == 'file' and x['name'].endswith('.json')]
         sync_files(name, root, want, idx)
         SYNC_NOTE.pop(name, None)
+        SYNC_OK[name] = {'at': int(time.time()), 'files': len(want)}
         return True
     except Exception as e:
         why = str(e) if isinstance(e, RuntimeError) else type(e).__name__
