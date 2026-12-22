@@ -452,7 +452,7 @@ async def speak(ch, conf, c):
             out, use = await asyncio.to_thread(locked, c.app.speak, c.cid, f'c:{c.key}', info, thread,
                                                conf.get('mem') or 'summary', extra_short(ch), scan,
                                                (store.d.get('names') or {}).get(c.key, ''), dc_models(c), pics, nsfw,
-                                               server_rule(ch, c) + room_rule(conf))
+                                               server_rule(ch, c), room_rule(conf))
     except Exception as e:
         warn(f'{c.app.name} 답 못 씀', e)
         return 0

@@ -399,7 +399,7 @@ class App:
         return json.loads(self.mod.unseal(text).decode())
 
     # ------------------------------------------------------------ 말하기
-    def speak(self, cid, ms, info, thread, mem_mode, extra_short, scan, dc_name='', dc_models=None, pics=(), nsfw='off', extra_rule=''):
+    def speak(self, cid, ms, info, thread, mem_mode, extra_short, scan, dc_name='', dc_models=None, pics=(), nsfw='off', extra_rule='', room=''):
         """sb_grp_write 그대로 → [('text', 글) | ('photo', jpg)], 사용량"""
         m = self.mod
         cfg, store = self.ctx(cid)
@@ -428,8 +428,11 @@ class App:
             if pics:                                     # 사람이 올린 사진: 앱 디엠처럼 직접 보여 줌
                 k['images'] = list(k.get('images') or []) + list(pics)
                 prompt += PIC_NOTE.format(n=len(pics))
-            if extra_rule:                               # 서버 이모지 · 스티커 쓰는 법
+            if extra_rule.strip():                       # 서버 이모지 · 스티커 쓰는 법
                 prompt += '\n\n# 디스코드 서버 이모지 · 스티커' + extra_rule
+            if room:                                     # /수위지침: 캐릭터 설정과 같은 시스템 지침 자리에 (더 잘 따름)
+                system = (m.SysPrompt(system.stable, (str(system.rest or '') + room).strip()) if hasattr(system, 'stable')
+                          else str(system) + room)
             try:
                 return gem(model_list, system, prompt, *a, **k)
             except SystemExit as e:                      # 전부 실패: 오류 종류만 (모델N · 버텍스: HTTP 403 PERMISSION_DENIED 등) 기록
