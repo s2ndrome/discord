@@ -14,6 +14,8 @@ NAMES = {                                   # Secret Manager 이름 → 로컬 �
     'vault-key-t': 'VAULT_KEY_T',
     'vault-key-cotalk': 'VAULT_KEY_COTALK',
     'github-token': 'GITHUB_TOKEN',
+    'APP_TOKEN_T': 'APP_TOKEN_T',             # talk 서버 비밀번호 (앱 대화 파일 읽기 · 실행 요청)
+    'APP_TOKEN_COTALK': 'APP_TOKEN_COTALK',
     'gemini-key-t': 'GEMINI_KEY_T',         # (선택) 앱마다 따로 쓸 AI Studio 키 (쉼표로 4개까지)
     'gemini-key-cotalk': 'GEMINI_KEY_COTALK',
     'vertex-json-t': 'VERTEX_JSON_T',       # (선택) 앱마다 따로 쓸 버텍스 서비스 계정 JSON

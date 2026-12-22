@@ -28,7 +28,7 @@ import discord
 from discord import app_commands
 
 from . import secrets_src
-from .chars import LOCK, VOICES, Roster, cred_info, tts
+from .chars import LOCK, SYNC_NOTE, VOICES, Roster, cred_info, tts
 from .store import MEM_MODES, NSFW_MODES, Store
 
 logging.basicConfig(level=logging.INFO, format='%(asctime)s %(levelname)s %(message)s')
@@ -917,7 +917,7 @@ async def cmd_diag(it: discord.Interaction):
     if not is_owner(it):
         return await deny(it)
     await it.response.defer(ephemeral=True)
-    lines = []
+    lines = ['**앱 파일 (talk 서버)**'] + [f"· {n}: {SYNC_NOTE.get(n) or '잘 받고 있음'}" for n in roster.apps]
     for c in roster.chars.values():
         try:
             res = await asyncio.to_thread(locked, c.app.diagnose, c.cid, dc_models(c))

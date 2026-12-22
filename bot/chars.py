@@ -31,11 +31,13 @@ log = logging.getLogger('chars')
 LOCK = threading.RLock()            # ai.py 는 전역 변수를 쓰므로 한 번에 하나씩만
 
 APPS = {
-    't': {'url': 'https://github.com/s2ndrome/t', 'secret': 'vault-key-t', 'label': 't'},
-    'cotalk': {'url': 'https://github.com/s2ndrome/cotalk', 'secret': 'vault-key-cotalk', 'label': 'cotalk'},
+    't': {'secret': 'vault-key-t', 'token': 'APP_TOKEN_T', 'label': 't'},
+    'cotalk': {'secret': 'vault-key-cotalk', 'token': 'APP_TOKEN_COTALK', 'label': 'cotalk'},
 }
-# 받아 올 것: 코드 · 설정 · 대화(기억) · 이모티콘 · 프사. 음성 · 공유 · 보관함은 안 받음
-SPARSE = ['/.github/scripts/', '/data/*.json', '/data/chars/', '!/data/chars/*/archive/', '/data/stickers/', '/data/images/']
+# 앱은 이제 talk 서버(Cloud Run)에서 돎: 코드는 s2ndrome/talk 저장소(비공개)의 <앱>/.github/scripts, 대화 파일은 talk 서버 파일 API
+TALK_REPO = os.environ.get('TALK_REPO') or 'https://github.com/s2ndrome/talk'
+TALK_API = (os.environ.get('TALK_API') or 'https://talk-638521697509.asia-northeast3.run.app').rstrip('/')
+TALK_OWNER = os.environ.get('TALK_OWNER') or 's2ndrome'
 
 DC_RULE_FROM = '인스타그램 단체 디엠방이야.'
 DC_RULE_TO = '디스코드 서버의 채널이야 (여러 사람이 같이 쓰는 단체 대화방).'
@@ -58,24 +60,125 @@ def git(*a, cwd=None):
     return r.returncode == 0
 
 
-def sync_repo(name, root):
-    """앱 저장소 최신본 받기 (처음이면 필요한 폴더만 얕게 받음)"""
+def gh_header():
+    """비공개 talk 저장소를 받을 때 쓰는 GitHub 토큰 (git 설정으로만 넘기고 기록에는 안 남김)"""
+    tok = secrets_src.get('github-token', required=False)
+    if not tok:
+        return []
+    return ['-c', 'http.extraHeader=Authorization: Basic ' + base64.b64encode(f'x-access-token:{tok}'.encode()).decode()]
+
+
+SYNC_NOTE = {}       # 앱 → 마지막으로 못 받은 이유 (/진단 에 보임)
+
+
+def sync_code(state_dir):
+    """talk 저장소에서 앱 코드(ai.py)만 받기 → state/talk/<앱>/.github/scripts"""
+    root = os.path.join(state_dir, 'talk')
+    h = gh_header()
     if not os.path.isdir(os.path.join(root, '.git')):
-        os.makedirs(os.path.dirname(root), exist_ok=True)
-        ok = (git('clone', '-q', '--depth', '1', '--filter=blob:none', '--no-checkout', APPS[name]['url'], root) and
-              git('sparse-checkout', 'set', '--no-cone', *SPARSE, cwd=root) and
+        os.makedirs(state_dir, exist_ok=True)
+        ok = (git(*h, 'clone', '-q', '--depth', '1', '--filter=blob:none', '--no-checkout', TALK_REPO, root) and
+              git('sparse-checkout', 'set', '--no-cone', *[f'/{a}/.github/scripts/' for a in APPS], cwd=root) and
               git('checkout', '-q', cwd=root))
         if not ok:
-            log.warning('[앱 저장소 못 받음] %s', name)
-        return ok
-    ok = git('fetch', '-q', '--depth', '1', 'origin', 'HEAD', cwd=root) and git('reset', '-q', '--hard', 'FETCH_HEAD', cwd=root)
+            import shutil
+            shutil.rmtree(root, ignore_errors=True)
+    else:
+        ok = git(*h, 'fetch', '-q', '--depth', '1', 'origin', 'HEAD', cwd=root) and git('reset', '-q', '--hard', 'FETCH_HEAD', cwd=root)
     if not ok:
-        log.warning('[앱 저장소 새로 못 받음] %s', name)
-    mark = os.path.join(root, '.git', 'last-gc')
-    if ok and (not os.path.exists(mark) or time.time() - os.path.getmtime(mark) > 86400):   # 하루 한 번 옛날 것 지우기 (디스크 아끼기)
-        git('reflog', 'expire', '--expire=now', '--all', cwd=root) and git('gc', '-q', '--prune=now', cwd=root)
-        open(mark, 'w').close()
-    return ok
+        log.warning('[talk 저장소 못 받음] GitHub 토큰에 talk 저장소 읽기 권한이 있는지 확인')
+        for a in APPS:
+            SYNC_NOTE[a] = 'talk 저장소(코드)를 못 받음: GitHub 토큰(github-token)에 talk 저장소 Contents 읽기 권한 필요'
+    return root if os.path.isdir(os.path.join(root, '.git')) else None
+
+
+def talk_req(app, path, etag=None, method='GET', body=None):
+    """talk 서버 파일 · 실행 API (예전 GitHub API 모양). → (상태, 바이트, ETag)"""
+    tok = secrets_src.get(APPS[app]['token'], required=False)
+    if not tok:
+        raise RuntimeError('no-app-token')
+    hd = {'Authorization': 'Bearer ' + tok, 'Accept': 'application/vnd.github.raw', 'User-Agent': 'discord-bot'}
+    if etag:
+        hd['If-None-Match'] = etag
+    data = None
+    if body is not None:
+        data = json.dumps(body).encode()
+        hd['Content-Type'] = 'application/json'
+        hd['Accept'] = 'application/vnd.github+json'
+    req = urllib.request.Request(f'{TALK_API}/repos/{TALK_OWNER}/{app}/{path}', headers=hd, method=method, data=data)
+    try:
+        with urllib.request.urlopen(req, timeout=60) as r:
+            return r.status, r.read(), r.headers.get('ETag')
+    except urllib.error.HTTPError as e:
+        return e.code, b'', None
+
+
+def talk_file(app, root, p):
+    """파일 하나를 talk 서버에서 받아 root/p 에 (없으면 False)"""
+    st, b, _ = talk_req(app, 'contents/' + urllib.parse.quote(p))
+    if st != 200:
+        return False
+    fp = os.path.join(root, p)
+    os.makedirs(os.path.dirname(fp), exist_ok=True)
+    with open(fp + '.tmp', 'wb') as f:
+        f.write(b)
+    os.replace(fp + '.tmp', fp)
+    return True
+
+
+def sync_app(name, root, code_root):
+    """앱 하나: 코드 복사 + 대화 · 설정 파일(data/*.json, data/chars/<캐릭터>/*.json)을 talk 서버에서 (바뀐 것만)"""
+    import shutil
+    if code_root:
+        src = os.path.join(code_root, name, '.github', 'scripts')
+        if os.path.isfile(os.path.join(src, 'ai.py')):
+            shutil.copytree(src, os.path.join(root, '.github', 'scripts'), dirs_exist_ok=True)
+    idx_f = os.path.join(root, '.mirror.json')
+    try:
+        idx = json.load(open(idx_f))
+    except Exception:
+        idx = {}
+    try:
+        def ls(d):
+            st, b, _ = talk_req(name, 'contents/' + d)
+            if st != 200:
+                raise RuntimeError(f'list-{st}')
+            return json.loads(b)
+        want = [x['path'] for x in ls('data') if x['type'] == 'file' and x['name'].endswith('.json')]
+        if any(x['name'] == 'chars' and x['type'] == 'dir' for x in ls('data')):
+            for d in ls('data/chars'):
+                if d['type'] == 'dir':
+                    want += [x['path'] for x in ls(d['path']) if x['type'] == 'file' and x['name'].endswith('.json')]
+        n = 0
+        for p in want:
+            fp = os.path.join(root, p)
+            st, b, tag = talk_req(name, 'contents/' + urllib.parse.quote(p), etag=idx.get(p) if os.path.exists(fp) else None)
+            if st == 304:
+                continue
+            if st != 200:
+                continue
+            os.makedirs(os.path.dirname(fp), exist_ok=True)
+            with open(fp + '.tmp', 'wb') as f:
+                f.write(b)
+            os.replace(fp + '.tmp', fp)
+            idx[p] = tag
+            n += 1
+        with open(idx_f, 'w') as f:
+            json.dump(idx, f)
+        SYNC_NOTE.pop(name, None)
+        return True
+    except Exception as e:
+        why = str(e) if isinstance(e, RuntimeError) else type(e).__name__
+        SYNC_NOTE[name] = {'no-app-token': f'Secret Manager 의 {APPS[name]["token"]} 를 못 읽음 (VM 계정에 비밀 접근 권한 필요)',
+                           'list-401': f'talk 서버가 비밀번호({APPS[name]["token"]})를 거절함'}.get(why, f'talk 서버에서 못 받음 ({why})')
+        log.warning('[앱 대화 파일 못 받음] %s %s', name, why)
+        return False
+
+
+def talk_dispatch(app, q, k=''):
+    """talk 서버에 앱 실행 요청 (사이트가 보내는 것과 같은 모양) → 성공 여부"""
+    st, _, _ = talk_req(app, 'actions/workflows/ai.yml/dispatches', method='POST', body={'ref': 'main', 'inputs': {'q': q, 'k': k}})
+    return st in (200, 201, 204), st
 
 
 APP_CREDS = {}      # 앱 → (읽은 때, {'json': 서비스 계정 JSON, 'keys': [AI Studio 키]})
@@ -302,6 +405,10 @@ class App:
         aes = self.key
         m._aes = lambda: aes                                  # 이 앱의 열쇠로 풀고 잠금
         m.vertex_token = vertex_patch(m.vertex_token, self.name)
+        if hasattr(m, 'vertex_tokens'):                       # 새 앱 코드: 키 여러 개 → 봇은 이 앱 전용 키 하나 (또는 VM 계정)
+            vt_ = m.vertex_token
+            m.vertex_tokens = lambda: [x for x in [vt_()] if x]
+            m.has_vertex = lambda: bool(vt_())
         m.api_keys = keys_patch(m, self.name)
         if DC_RULE_FROM in m.GRP_RULE:
             m.GRP_RULE = m.GRP_RULE.replace(DC_RULE_FROM, DC_RULE_TO)
@@ -380,6 +487,8 @@ class App:
         if not (isinstance(p, str) and p.startswith('data/') and '..' not in p):
             return b''
         try:
+            if not os.path.exists(os.path.join(self.root, p)):
+                talk_file(self.name, self.root, p)        # 사진은 필요할 때만 받음
             with open(os.path.join(self.root, p), encoding='utf-8') as f:
                 raw = self.mod.unseal(f.read())
             from PIL import Image
@@ -557,8 +666,9 @@ class Roster:
 
     def refresh(self):
         """앱 저장소 새로 받기 → 모듈 다시 불러오기 → 캐릭터 목록 (실패한 앱은 예전 것 유지)"""
+        code = sync_code(self.state_dir)
         for n, a in self.apps.items():
-            sync_repo(n, a.root)
+            sync_app(n, a.root, code)
         with LOCK:
             chars = {}
             for n, a in self.apps.items():

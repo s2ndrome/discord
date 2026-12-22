@@ -5,7 +5,7 @@ Google Cloud 의 작은 VM(e2-micro, 항상 무료 등급)에서 24시간 돌림
 
 ## ■ 어떻게 돌아가나
 
-- 봇이 t · cotalk 공개 저장소에서 `.github/scripts/ai.py` 와 암호화된 `data/` 를 받아 와 (5분마다 새로), 그 `ai.py` 를 그대로 불러서 씀
+- 봇이 talk 저장소(비공개)에서 `t/`, `cotalk/` 의 `.github/scripts/ai.py` 를, talk 서버(Cloud Run) 파일 API 에서 암호화된 `data/*.json` · `data/chars/<캐릭터>/*.json` 을 받아 와 (5분마다, 바뀐 것만), 그 `ai.py` 를 그대로 불러서 씀
   - 단체방 함수 `sb_grp_write` 그대로: `GRP_RULE` · `sfw` (설정의 NSFW 지침 빼기. 채널마다 `/수위` 로 바꿈) · `grp_dup` (비슷한 말 버리기) · 메시지 1~8개 랜덤 (적은 개수가 더 자주) · 이모티콘 · 사진
   - 바꾸는 건 `GRP_RULE` 첫 줄 "인스타그램 단체 디엠방" → "디스코드 서버의 채널" 하나뿐 (실행 중에만, 앱 코드는 안 건드림)
   - 앱마다 `VAULT_KEY` 가 달라도 됨 (모듈마다 열쇠를 따로 끼움)
@@ -69,7 +69,8 @@ Google Cloud 의 작은 VM(e2-micro, 항상 무료 등급)에서 24시간 돌림
 | `discord-token-t` · `discord-token-cotalk` (선택) | 캐릭터 전용 봇 토큰 (아래 "캐릭터 전용 봇") |
 | `gemini-key-t` · `gemini-key-cotalk` (선택) | 그 앱만 따로 쓸 AI Studio 키 (여러 개면 쉼표로, 4개까지). 앱 저장소 Secret `GEMINI_API_KEY` 에 넣은 것과 같은 키를 써도 됨 |
 | `vertex-json-t` · `vertex-json-cotalk` (선택) | 그 앱만 따로 쓸 버텍스 서비스 계정 JSON 파일 내용 전체 (다른 구글 계정 · 프로젝트의 크레딧을 쓸 때). 그 계정에 `Vertex AI 사용자` 역할 필요 |
-| `github-token` (선택) | 디스코드 기억을 이 저장소에 올릴 때만. GitHub → Settings → Developer settings → Fine-grained tokens → Only select repositories: `s2ndrome/discord`, Permissions → Contents: Read and write |
+| `github-token` | talk 저장소에서 앱 코드를 받고, 디스코드 기억을 이 저장소에 올릴 때. GitHub → Settings → Developer settings → Fine-grained tokens → Only select repositories: `s2ndrome/discord`, `s2ndrome/talk`, Permissions → Contents: Read and write |
+| `APP_TOKEN_T` · `APP_TOKEN_COTALK` | talk 서버 비밀번호 (talk 의 setup.sh 가 같은 프로젝트에 이미 만든 것. VM 계정에 이 두 비밀의 접근 권한만 있으면 됨) |
 
 GitHub Secrets 에 넣은 값은 다시 볼 수 없으니, 처음 만든 곳(앱 설정 화면)에서 다시 복사해야 함.
 
