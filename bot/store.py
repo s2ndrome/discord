@@ -9,7 +9,7 @@ import threading
 
 TXT = 'ENC1.'
 NSFW_MODES = {'off': '지침 없음 (기본, 앱 수위 지침은 뺌)', 'soft': '간접 서술 (예전 방식)', 'on': '앱 수위 지침 그대로'}
-MEM_MODES = {'full': '전부 (장기 + 최근 기억)', 'summary': '요약만 (장기 기억만)', 'none': '안 씀'}
+MEM_MODES = {'full': '전부 (장기 + 최근 기억 + 최근 카톡 많이)', 'summary': '기본 (장기 기억 + 최근 카톡)', 'none': '안 씀'}
 
 
 class Store:

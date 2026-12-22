@@ -425,7 +425,8 @@ def app_recent(m, cfg, store, n=12, hours=24):
     u, a = m.C(cfg, 'user_name'), m.C(cfg, 'ai_name')
     lines = ' / '.join(f"{a if r.get('from') == 'ai' else u}: {m.clip(str(r['text']), 150)}" for r in rows)
     return {'from': rows[0]['at'], 'upto': rows[-1]['at'],
-            'summary': m.fix_josa(f"(앱 카톡에서 {u}와(과) 최근 나눈 대화. 이 단체방 사람들은 모르는 얘기니까 굳이 다 말하지는 마) ") + lines}
+            'summary': m.fix_josa(f"(네가 카톡에서 {u}와(과) 최근 나눈 대화. 네가 직접 한 얘기니까 기억하고 이어서 자연스럽게 얘기해. "
+                                  f"다만 다른 사람도 있는 방이라 아주 사적인 건 {u}에게만 넌지시) ") + lines}
 
 
 def dc_model_cfg(cfg, dc_models):
@@ -611,8 +612,9 @@ class App:
         elif mem_mode != 'full':                         # 요약만: 장기 기억만 (최근 일 자세한 건 빼고)
             st['short'] = []
         st['short'] = list(st.get('short') or []) + list(extra_short)      # 이 채널의 디스코드 기억
-        if mem_mode == 'full' or peek:                   # 전부 · "카톡 봐": 앱 카톡에서 최근 나눈 대화도 (앱 ↔ 디스코드 바로 이어지게)
-            st['short'] += [x for x in [app_recent(m, cfg, store, n=25 if peek else 12, hours=72 if peek else 24)] if x]
+        if mem_mode != 'none':                           # 앱 카톡에서 최근 나눈 대화도 늘 (앱 ↔ 디스코드 바로 이어지게). 전부 · "카톡 봐" 면 더 많이
+            big = peek or mem_mode == 'full'
+            st['short'] += [x for x in [app_recent(m, cfg, store, n=25 if big else 15, hours=72 if big else 36)] if x]
         st['view'] = [{'text': t} for t in scan]         # 로어북 키워드는 디스코드 대화에서 찾음
         m.USAGE.clear()
         gem, sfw0, sfw_sp0 = m.gemini, m.sfw, m.sfw_sp
