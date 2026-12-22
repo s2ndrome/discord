@@ -36,6 +36,28 @@ logging.getLogger('discord').setLevel(logging.WARNING)
 logging.getLogger('discord.client').setLevel(logging.ERROR)      # 음성 기능 없음 경고는 안 찍음
 log = logging.getLogger('bot')
 
+
+class VoiceTrace(logging.Handler):
+    """디스코드 음성 접속 단계 기록 (최근 12줄, 메모리에만). 못 들어갔을 때 어디서 멈췄는지 보여 주려고"""
+    def __init__(self):
+        super().__init__(logging.INFO)
+        self.lines = []
+
+    def emit(self, r):
+        msg = r.getMessage().split('\n')[0][:160]
+        if r.exc_info and r.exc_info[1] is not None:
+            msg += f' ({type(r.exc_info[1]).__name__}: {str(r.exc_info[1])[:80]})'
+        self.lines = (self.lines + [msg])[-12:]
+
+
+VTRACE = VoiceTrace()
+for _n in ('discord.voice_state', 'discord.voice_client', 'discord.gateway'):
+    _lg = logging.getLogger(_n)
+    _lg.setLevel(logging.INFO)
+    _lg.addHandler(VTRACE)
+for _h in logging.getLogger().handlers:                       # 저널에는 예전처럼 discord 경고 이상만
+    _h.addFilter(lambda r: not (r.name.startswith('discord') and r.levelno < logging.WARNING))
+
 STATE_DIR = os.environ.get('STATE_DIR') or '/var/lib/cotalk-discord'
 OWNER = str(os.environ.get('OWNER_DISCORD_ID') or '').strip()
 DAILY_MAX = int(os.environ.get('DAILY_MAX') or 150)          # 하루 최대 AI 호출 (답 + 기억 정리)
@@ -960,14 +982,37 @@ async def cmd_vjoin(it: discord.Interaction, key: str, read: bool = True):
     vch = g.get_channel(v.channel.id) if g else None
     if not vch:
         return await it.followup.send('이 캐릭터 봇이 그 채널을 못 봐요 (서버에 초대됐는지 · 채널 권한을 확인해 주세요).', ephemeral=True)
+    me = g.me
+    perm = vch.permissions_for(me) if me else None
+    if perm is not None and not (perm.view_channel and perm.connect):
+        return await it.followup.send(f'{dname(c)} 봇에게 이 음성채팅의 **채널 보기 · 연결** 권한이 없어요. 채널 설정 → 권한 에서 이 봇(또는 봇 역할)에 허용해 주세요.', ephemeral=True)
+    if perm is not None and not perm.speak:
+        return await it.followup.send(f'{dname(c)} 봇에게 이 음성채팅의 **말하기** 권한이 없어요. 채널 설정 → 권한 에서 허용해 주세요.', ephemeral=True)
+    if vch.user_limit and len(vch.members) >= vch.user_limit and not (perm and perm.move_members):
+        return await it.followup.send('이 음성채팅이 인원 제한으로 꽉 찼어요.', ephemeral=True)
+    VTRACE.lines = []
     try:
-        if g.voice_client:
-            await g.voice_client.move_to(vch)
+        vc = g.voice_client
+        if vc and not vc.is_connected():                # 지난번에 반쯤 붙다 만 연결이면 정리하고 새로
+            with contextlib.suppress(Exception):
+                await vc.disconnect(force=True)
+            vc = None
+        if vc:
+            await vc.move_to(vch)
         else:
-            await vch.connect(self_deaf=True, timeout=30)          # 못 들으니까 헤드셋 끔 상태로
+            await vch.connect(self_deaf=True, timeout=60)          # 못 들으니까 헤드셋 끔 상태로
     except Exception as e:
-        warn('음성채팅 못 들어감', e)
-        return await it.followup.send(f'못 들어갔어요 ({type(e).__name__}). 그 채널의 연결 · 말하기 권한을 확인해 주세요.', ephemeral=True)
+        trace = [x for x in VTRACE.lines if 'voice' in x.lower() or 'close' in x.lower() or 'dave' in x.lower()][-4:]
+        log.warning('[음성채팅 못 들어감] %s · 단계: %s', type(e).__name__, ' / '.join(trace)[:400] or '기록 없음')
+        stage = ' / '.join(trace)[-600:]
+        if not any('Endpoint found' in x for x in VTRACE.lines):
+            hint = '디스코드가 음성 서버를 안 알려 줌 (보통 권한 문제나 디스코드 쪽 일시 장애)'
+        else:
+            hint = '음성 서버에는 닿았는데 연결(소리 통로 · 암호화)에서 멈춤'
+        with contextlib.suppress(Exception):
+            if g.voice_client:
+                await g.voice_client.disconnect(force=True)
+        return await it.followup.send(f'못 들어갔어요 ({type(e).__name__}). {hint}.\n단계: {stage or "기록 없음"}', ephemeral=True)
     if read:
         VOICE_SRC[(key, it.guild_id)] = {it.channel_id, vch.id}
     else:
