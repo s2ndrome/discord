@@ -463,9 +463,10 @@ def fetch_img(url):
         return r.read(8_000_000)
 
 
-async def nsfw_of(ch, conf):
-    """이 채널의 수위 옵션 (/수위 로 고른 그대로)"""
-    return (conf or {}).get('nsfw') or 'off'
+async def nsfw_of(ch, conf, c=None):
+    """수위 옵션: 캐릭터마다 정한 것 (/캐릭터 수위) → 없으면 이 채널 것 (/수위)"""
+    own = (store.d.get('nsfw_char') or {}).get(c.key) if c else None
+    return own or (conf or {}).get('nsfw') or 'off'
 
 
 async def speak(ch, conf, c, peek=False, note=''):
@@ -476,14 +477,15 @@ async def speak(ch, conf, c, peek=False, note=''):
     chars = active(conf)
     info = build_info(ch, chars, thread, c)
     scan = [d['text'] for d in thread[-8:] if d['text']]
-    nsfw = await nsfw_of(ch, conf)
+    nsfw = await nsfw_of(ch, conf, c)
     try:
         async with typing(ch, c):
             pics = await pics_for(thread, c)
             out, use = await asyncio.to_thread(locked, c.app.speak, c.cid, f'c:{c.key}', info, thread,
                                                conf.get('mem') or 'summary', extra_short(ch), scan,
                                                (store.d.get('names') or {}).get(c.key, ''), dc_models(c), pics, nsfw,
-                                               server_rule(ch, c), room_rule(conf), peek, note)
+                                               server_rule(ch, c), '' if (store.d.get('nsfw_char') or {}).get(c.key) == 'off' else room_rule(conf),
+                                               peek, note)
     except Exception as e:
         warn(f'{c.app.name} 답 못 씀', e)
         return 0
@@ -997,6 +999,26 @@ async def cmd_md(it: discord.Interaction, key: str, lv: app_commands.Choice[int]
     await it.response.send_message(f'{dname(roster.chars[key])} 글씨 꾸미기: {MD_LEVELS[lv.value]}', ephemeral=True)
 
 
+@grp.command(name='수위', description='이 캐릭터만 따로 수위 정하기 (비우면 채널 /수위 를 따름)')
+@app_commands.rename(key='캐릭터', mode='수위')
+@app_commands.choices(mode=[app_commands.Choice(name='채널 설정 따름 (기본)', value='')] +
+                      [app_commands.Choice(name=v + (' · /수위지침도 안 씀' if k == 'off' else ''), value=k) for k, v in NSFW_MODES.items()])
+@app_commands.autocomplete(key=ac_all)
+async def cmd_char_nsfw(it: discord.Interaction, key: str, mode: app_commands.Choice[str]):
+    if not is_owner(it):
+        return await deny(it)
+    if key not in roster.chars:
+        return await it.response.send_message('그런 캐릭터가 없어요. 목록에서 골라 주세요.', ephemeral=True)
+    m_ = store.d.setdefault('nsfw_char', {})
+    if mode.value:
+        m_[key] = mode.value
+    else:
+        m_.pop(key, None)
+    store.save()
+    await it.response.send_message(f'{dname(roster.chars[key])} 수위: ' + (NSFW_MODES[mode.value] + (' (방의 /수위지침도 안 씀)' if mode.value == 'off' else '')
+                                   if mode.value else '채널 /수위 설정을 따름'), ephemeral=True)
+
+
 @grp.command(name='대표봇', description='이 봇(명령 받는 봇)이 직접 이 캐릭터로 말하기 (프사 · 별명도 그 캐릭터로. 비우면 끔)')
 @app_commands.rename(key='캐릭터')
 @app_commands.autocomplete(key=ac_all)
@@ -1304,7 +1326,9 @@ SAFETY_KO = {'off': '꺼짐', 'high': '아주 심한 것만 막음', 'medium': '
 async def nsfw_diag(it, c):
     """/진단 수위 부분: 이 채널 수위 옵션 · 앱 설정의 수위 지침 줄 수 · 안전 필터 · 모델 (Claude 면 수위 지침을 잘 안 따름)"""
     conf = (conf_for(it.channel) if it.channel else None) or {}
-    mode = await nsfw_of(it.channel, conf) if it.channel else 'off'
+    mode = await nsfw_of(it.channel, conf, c) if it.channel else 'off'
+    if (store.d.get('nsfw_char') or {}).get(c.key):
+        mode += ' (캐릭터 설정)'
     try:
         d = await asyncio.to_thread(locked, c.app.nsfw_info, c.cid, dc_models(c))
     except (SystemExit, Exception) as e:
