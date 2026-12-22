@@ -918,6 +918,7 @@ async def cmd_diag(it: discord.Interaction):
             res = [('-', '-', type(e).__name__)]
         lines.append(f'**{dname(c)}** ({c.app.name})')
         lines += [f'· {mdl} · {nm}: {r}' for mdl, nm, r in res] or ['· (시험할 모델 없음)']
+        lines += await voice_diag(it, c)
     txt = '\n'.join(lines)
     for i in range(0, min(len(txt), 5700), 1900):
         await it.followup.send(txt[i:i + 1900], ephemeral=True, suppress_embeds=True)
@@ -1124,6 +1125,23 @@ async def voice_worker(key, q):
                 await asyncio.wait_for(done.wait(), timeout=len(pcm) / 192000 + 10)
         except Exception as e:
             warn('목소리 못 냄', e)
+
+
+async def voice_diag(it, c):
+    """/진단 목소리 부분: 음성채팅에 있는지 · 어느 채널 글을 읽는지 · 소리 부품 · 구글 목소리 시험 (2글자)"""
+    cb = CHAR_BOTS.get(c.key)
+    if not cb:
+        return ['· 목소리: 자기 봇이 없어서 음성채팅 못 감 (웹훅 캐릭터)']
+    g = cb.get_guild(it.guild_id) if cb.is_ready() and it.guild_id else None
+    vc = g.voice_client if g else None
+    where = f'음성채팅 {vc.channel.name} 에 있음' if vc and vc.is_connected() else '음성채팅에 없음'
+    src = VOICE_SRC.get((c.key, it.guild_id))
+    reads = ('읽는 채널: ' + ', '.join(f'<#{x}>' for x in src)) if src else '읽는 채널 없음 (/음성 들어가기 를 다시 쓰면 정해짐)'
+    voice = await asyncio.to_thread(voice_name, c)
+    pcm, err = await asyncio.to_thread(tts, c.app.name, voice, '안녕')
+    return [f'· 목소리 {voice}: {where} · {reads}',
+            f"· 소리 부품(libopus): {'있음' if opus_ready() else '없음 → VM 에서 update.sh'} · 구글 목소리 시험: "
+            + ('성공' if pcm else f'실패 {err}' + (' (Cloud Text-to-Speech API 를 켜야 함)' if '403' in err else ''))]
 
 
 async def voice_loop():
