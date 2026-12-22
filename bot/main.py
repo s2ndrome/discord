@@ -918,6 +918,7 @@ async def cmd_diag(it: discord.Interaction):
             res = [('-', '-', type(e).__name__)]
         lines.append(f'**{dname(c)}** ({c.app.name})')
         lines += [f'· {mdl} · {nm}: {r}' for mdl, nm, r in res] or ['· (시험할 모델 없음)']
+        lines += await nsfw_diag(it, c)
         lines += await voice_diag(it, c)
     txt = '\n'.join(lines)
     for i in range(0, min(len(txt), 5700), 1900):
@@ -1125,6 +1126,29 @@ async def voice_worker(key, q):
                 await asyncio.wait_for(done.wait(), timeout=len(pcm) / 192000 + 10)
         except Exception as e:
             warn('목소리 못 냄', e)
+
+
+SAFETY_KO = {'off': '꺼짐', 'high': '아주 심한 것만 막음', 'medium': '중간 이상 막음'}
+
+
+async def nsfw_diag(it, c):
+    """/진단 수위 부분: 이 채널 수위 옵션 · 앱 설정의 수위 지침 줄 수 · 안전 필터 · 모델 (Claude 면 수위 지침을 잘 안 따름)"""
+    conf = (conf_for(it.channel) if it.channel else None) or {}
+    mode = await nsfw_of(it.channel, conf) if it.channel else 'off'
+    try:
+        d = await asyncio.to_thread(locked, c.app.nsfw_info, c.cid, dc_models(c))
+    except (SystemExit, Exception) as e:
+        return [f'· 수위: 못 읽음 ({type(e).__name__})']
+    n = d['lines']
+    kept = ('앱 설정의 수위 지침 ' + (f'{n}줄 → 이 채널에선 그대로 씀' if mode == 'on' else f'{n}줄 → 이 채널에선 뺌')) if n > 0 else \
+        ('앱 설정에 수위 지침 줄이 없음 (앱 설정에 넣거나 /수위지침 으로 넣어야 함)' if n == 0 else '앱 설정 못 읽음')
+    warn_ = []
+    if any(x.lower().startswith('claude') for x in d['models']):
+        warn_.append('Claude 모델은 수위 지침을 잘 안 따름 → /캐릭터 모델 로 gemini 모델을 정하면 됨')
+    if d['safety'] != 'off':
+        warn_.append('앱의 안전 필터가 켜져 있어서 수위 높은 답이 막힐 수 있음 (앱 설정에서 끄기)')
+    return [f"· 수위: 이 채널 '{mode}' · {kept} · /수위지침 {'있음' if (conf.get('nsfw_text') or '').strip() else '없음'}",
+            f"· 모델 {', '.join(d['models']) or '?'} · 안전 필터 {SAFETY_KO.get(d['safety'], d['safety'])}"] + [f'· [!] {w}' for w in warn_]
 
 
 async def voice_diag(it, c):

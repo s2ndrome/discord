@@ -465,6 +465,23 @@ class App:
         m.USAGE.clear()
         return out, use
 
+    def nsfw_info(self, cid, dc_models=None):
+        """/진단 수위 부분: 디스코드에서 쓰는 모델 · 앱 안전 필터 · 앱 설정에 수위 지침 줄이 몇 개인지 (내용은 안 보임)"""
+        m = self.mod
+        cfg, _ = self.ctx(cid)
+        cfg = dc_model_cfg(cfg, dc_models)
+        try:
+            sp = m.system_prompt(cfg, '')
+            full = (str(getattr(sp, 'stable', '')) + '\n' + str(getattr(sp, 'rest', ''))) if hasattr(sp, 'stable') else str(sp)
+            n = sum(1 for x in full.split('\n') if m.SFW_RX.search(x))
+        except Exception:
+            n = -1
+        try:
+            mods = [str(x) for x in m.models(cfg, 'light')][:3]
+        except Exception:
+            mods = []
+        return {'models': mods, 'safety': str(cfg.get('safety') or 'off'), 'lines': n}
+
     def diagnose(self, cid, dc_models=None):
         """AI 접속 시험: 모델마다 짧은 호출 한 번 → [(모델, 접속, 결과)] (오류는 구글이 준 문구 앞부분만, 대화 내용 없음)"""
         m = self.mod
