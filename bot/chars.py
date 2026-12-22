@@ -72,8 +72,34 @@ SYNC_NOTE = {}       # 앱 → 마지막으로 못 받은 이유 (/진단 에 �
 
 
 def sync_code(state_dir):
-    """talk 저장소에서 앱 코드(ai.py)만 받기 → state/talk/<앱>/.github/scripts"""
+    """앱 코드(ai.py 등): talk 서버에서 지금 도는 것 그대로 받기 → state/talk/<앱>/.github/scripts.
+    서버에서 못 받으면 talk 저장소(GitHub 토큰)로"""
     root = os.path.join(state_dir, 'talk')
+    ok = True
+    for a in APPS:
+        try:
+            st, b, _ = talk_req(a, 'scripts')
+            if st != 200:
+                raise RuntimeError(f'scripts-{st}')
+            d = os.path.join(root, a, '.github', 'scripts')
+            os.makedirs(d, exist_ok=True)
+            for name in json.loads(b):
+                st, b2, _ = talk_req(a, 'scripts/' + urllib.parse.quote(name))
+                if st == 200 and re.fullmatch(r'[\w.-]+\.py', name):
+                    with open(os.path.join(d, name + '.tmp'), 'wb') as f:
+                        f.write(b2)
+                    os.replace(os.path.join(d, name + '.tmp'), os.path.join(d, name))
+        except Exception as e:
+            log.info('[앱 코드를 talk 서버에서 못 받음] %s %s', a, str(e) if isinstance(e, RuntimeError) else type(e).__name__)
+            ok = False
+    if not ok:
+        sync_code_git(state_dir)
+    return root
+
+
+def sync_code_git(state_dir):
+    """talk 저장소에서 앱 코드(ai.py)만 받기 → state/talk-git/<앱>/.github/scripts"""
+    root = os.path.join(state_dir, 'talk-git')
     h = gh_header()
     if not os.path.isdir(os.path.join(root, '.git')):
         os.makedirs(state_dir, exist_ok=True)
@@ -86,15 +112,44 @@ def sync_code(state_dir):
     else:
         ok = git(*h, 'fetch', '-q', '--depth', '1', 'origin', 'HEAD', cwd=root) and git('reset', '-q', '--hard', 'FETCH_HEAD', cwd=root)
     if not ok:
-        log.warning('[talk 저장소 못 받음] GitHub 토큰에 talk 저장소 읽기 권한이 있는지 확인')
+        log.warning('[앱 코드를 못 받음] talk 서버도, talk 저장소도 안 됨')
         for a in APPS:
-            SYNC_NOTE[a] = 'talk 저장소(코드)를 못 받음: GitHub 토큰(github-token)에 talk 저장소 Contents 읽기 권한 필요'
+            SYNC_NOTE[a] = '앱 코드를 못 받음 (talk 서버가 아직 새 버전이 아니거나, GitHub 토큰에 talk 저장소 권한이 없음)'
     return root if os.path.isdir(os.path.join(root, '.git')) else None
+
+
+ID_TOK = {}
+APP_PW = {}
+
+
+def app_pw(app):
+    """talk 서버 비밀번호 (Secret Manager APP_TOKEN_<앱>, 10분 동안 다시 씀. 못 읽으면 빈 값)"""
+    t, v = APP_PW.get(app, (0, ''))
+    if time.time() - t < 600:
+        return v
+    try:
+        v = secrets_src.get(APPS[app]['token'], required=False) or ''
+    except (SystemExit, Exception):
+        v = ''
+    APP_PW[app] = (time.time(), v)
+    return v
+
+
+def bot_id_token():
+    """talk 서버 비밀번호(APP_TOKEN_*)를 못 읽으면: 이 VM 계정의 구글 ID 토큰 (서버가 talk-discord-bot 계정이면 받아 줌). 50분 씀"""
+    if ID_TOK.get('exp', 0) > time.time():
+        return ID_TOK['v']
+    try:
+        v = secrets_src._meta('instance/service-accounts/default/identity?audience=talk-discord&format=full').strip()
+    except Exception:
+        return ''
+    ID_TOK.update(v=v, exp=time.time() + 3000)
+    return v
 
 
 def talk_req(app, path, etag=None, method='GET', body=None):
     """talk 서버 파일 · 실행 API (예전 GitHub API 모양). → (상태, 바이트, ETag)"""
-    tok = secrets_src.get(APPS[app]['token'], required=False)
+    tok = app_pw(app) or bot_id_token()
     if not tok:
         raise RuntimeError('no-app-token')
     hd = {'Authorization': 'Bearer ' + tok, 'Accept': 'application/vnd.github.raw', 'User-Agent': 'discord-bot'}
@@ -156,10 +211,13 @@ def sync_files(name, root, paths, idx=None):
 def sync_app(name, root, code_root):
     """앱 하나: 코드 복사 + 대화 · 설정 파일(data/*.json, data/chars/<캐릭터>/*.json)을 talk 서버에서 (바뀐 것만)"""
     import shutil
-    if code_root:
-        src = os.path.join(code_root, name, '.github', 'scripts')
-        if os.path.isfile(os.path.join(src, 'ai.py')):
-            shutil.copytree(src, os.path.join(root, '.github', 'scripts'), dirs_exist_ok=True)
+    if code_root:                                    # talk 서버에서 받은 것 → 없으면 talk 저장소에서 받은 것
+        sd = os.path.dirname(os.path.dirname(root))
+        for base in (code_root, os.path.join(sd, 'talk'), os.path.join(sd, 'talk-git')):
+            src = os.path.join(base, name, '.github', 'scripts')
+            if os.path.isfile(os.path.join(src, 'ai.py')):
+                shutil.copytree(src, os.path.join(root, '.github', 'scripts'), dirs_exist_ok=True)
+                break
     idx_f = os.path.join(root, '.mirror.json')
     try:
         idx = json.load(open(idx_f))
@@ -182,8 +240,8 @@ def sync_app(name, root, code_root):
         return True
     except Exception as e:
         why = str(e) if isinstance(e, RuntimeError) else type(e).__name__
-        SYNC_NOTE[name] = {'no-app-token': f'Secret Manager 의 {APPS[name]["token"]} 를 못 읽음 (VM 계정에 비밀 접근 권한 필요)',
-                           'list-401': f'talk 서버가 비밀번호({APPS[name]["token"]})를 거절함'}.get(why, f'talk 서버에서 못 받음 ({why})')
+        SYNC_NOTE[name] = {'no-app-token': f'talk 서버에 들어갈 열쇠가 없음 ({APPS[name]["token"]} 비밀도, VM 계정 ID 토큰도 못 얻음)',
+                           'list-401': 'talk 서버가 봇을 거절함 (talk 서버가 아직 새 버전이 아닐 수 있음)'}.get(why, f'talk 서버에서 못 받음 ({why})')
         log.warning('[앱 대화 파일 못 받음] %s %s', name, why)
         return False
 
