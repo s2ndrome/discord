@@ -126,6 +126,33 @@ def talk_file(app, root, p):
     return True
 
 
+def sync_files(name, root, paths, idx=None):
+    """talk 서버 파일 몇 개를 바뀐 것만 받기 (ETag). 파일은 통째로 바꿔 끼워서 읽는 쪽이 반쯤 쓴 걸 볼 일 없음 → 바꾼 수"""
+    idx_f = os.path.join(root, '.mirror.json')
+    if idx is None:
+        try:
+            idx = json.load(open(idx_f))
+        except Exception:
+            idx = {}
+    n = 0
+    for p in paths:
+        fp = os.path.join(root, p)
+        st, b, tag = talk_req(name, 'contents/' + urllib.parse.quote(p), etag=idx.get(p) if os.path.exists(fp) else None)
+        if st != 200:
+            continue
+        os.makedirs(os.path.dirname(fp), exist_ok=True)
+        with open(fp + '.tmp', 'wb') as f:
+            f.write(b)
+        os.replace(fp + '.tmp', fp)
+        idx[p] = tag
+        n += 1
+    if n:
+        with open(idx_f + '.tmp', 'w') as f:
+            json.dump(idx, f)
+        os.replace(idx_f + '.tmp', idx_f)
+    return n
+
+
 def sync_app(name, root, code_root):
     """앱 하나: 코드 복사 + 대화 · 설정 파일(data/*.json, data/chars/<캐릭터>/*.json)을 talk 서버에서 (바뀐 것만)"""
     import shutil
@@ -144,27 +171,13 @@ def sync_app(name, root, code_root):
             if st != 200:
                 raise RuntimeError(f'list-{st}')
             return json.loads(b)
-        want = [x['path'] for x in ls('data') if x['type'] == 'file' and x['name'].endswith('.json')]
-        if any(x['name'] == 'chars' and x['type'] == 'dir' for x in ls('data')):
+        top = ls('data')
+        want = [x['path'] for x in top if x['type'] == 'file' and x['name'].endswith('.json')]
+        if any(x['name'] == 'chars' and x['type'] == 'dir' for x in top):
             for d in ls('data/chars'):
                 if d['type'] == 'dir':
                     want += [x['path'] for x in ls(d['path']) if x['type'] == 'file' and x['name'].endswith('.json')]
-        n = 0
-        for p in want:
-            fp = os.path.join(root, p)
-            st, b, tag = talk_req(name, 'contents/' + urllib.parse.quote(p), etag=idx.get(p) if os.path.exists(fp) else None)
-            if st == 304:
-                continue
-            if st != 200:
-                continue
-            os.makedirs(os.path.dirname(fp), exist_ok=True)
-            with open(fp + '.tmp', 'wb') as f:
-                f.write(b)
-            os.replace(fp + '.tmp', fp)
-            idx[p] = tag
-            n += 1
-        with open(idx_f, 'w') as f:
-            json.dump(idx, f)
+        sync_files(name, root, want, idx)
         SYNC_NOTE.pop(name, None)
         return True
     except Exception as e:
@@ -173,6 +186,17 @@ def sync_app(name, root, code_root):
                            'list-401': f'talk 서버가 비밀번호({APPS[name]["token"]})를 거절함'}.get(why, f'talk 서버에서 못 받음 ({why})')
         log.warning('[앱 대화 파일 못 받음] %s %s', name, why)
         return False
+
+
+def talk_put(app, p, text):
+    """talk 서버의 data/ 파일 하나 쓰기 (지금 것의 sha 를 받아서 덮어씀) → 성공 여부"""
+    q = urllib.parse.quote(p)
+    st, _, tag = talk_req(app, 'contents/' + q)
+    body = {'message': 'discord', 'content': base64.b64encode(text.encode()).decode()}
+    if st == 200 and tag:
+        body['sha'] = tag.strip('"')
+    st, _, _ = talk_req(app, 'contents/' + q, method='PUT', body=body)
+    return st in (200, 201)
 
 
 def talk_dispatch(app, q, k=''):
@@ -467,6 +491,14 @@ class App:
         m.SPENT.clear()
         return cfg, m.load_store()
 
+    def user_rows(self, cid, after):
+        """앱 카톡에서 after 뒤에 사람이 보낸 말 [(시각, 글)] (디스코드로 와 달라는 말 찾기)"""
+        m = self.mod
+        _, store = self.ctx(cid)
+        rows = [r for r in store.get('view') or [] if r.get('from') != 'ai' and not r.get('cmd') and r.get('text')]
+        return [(str(r.get('at') or ''), str(r['text'])) for r in rows if str(r.get('at') or '') > after][-5:], \
+            max([str(r.get('at') or '') for r in rows] or [''])
+
     def voice_of(self, cid):
         """앱의 통화 목소리 (call_voice, 기본 Charon)"""
         cfg = self.ctx(cid)[0]
@@ -508,7 +540,7 @@ class App:
         return json.loads(self.mod.unseal(text).decode())
 
     # ------------------------------------------------------------ 말하기
-    def speak(self, cid, ms, info, thread, mem_mode, extra_short, scan, dc_name='', dc_models=None, pics=(), nsfw='off', extra_rule='', room=''):
+    def speak(self, cid, ms, info, thread, mem_mode, extra_short, scan, dc_name='', dc_models=None, pics=(), nsfw='off', extra_rule='', room='', peek=False, note=''):
         """sb_grp_write 그대로 → [('text', 글) | ('photo', jpg)], 사용량"""
         m = self.mod
         cfg, store = self.ctx(cid)
@@ -521,8 +553,8 @@ class App:
         elif mem_mode != 'full':                         # 요약만: 장기 기억만 (최근 일 자세한 건 빼고)
             st['short'] = []
         st['short'] = list(st.get('short') or []) + list(extra_short)      # 이 채널의 디스코드 기억
-        if mem_mode == 'full':                           # 전부: 앱 카톡에서 최근 나눈 대화도 (앱 ↔ 디스코드 바로 이어지게)
-            st['short'] += [x for x in [app_recent(m, cfg, store)] if x]
+        if mem_mode == 'full' or peek:                   # 전부 · "카톡 봐": 앱 카톡에서 최근 나눈 대화도 (앱 ↔ 디스코드 바로 이어지게)
+            st['short'] += [x for x in [app_recent(m, cfg, store, n=25 if peek else 12, hours=72 if peek else 24)] if x]
         st['view'] = [{'text': t} for t in scan]         # 로어북 키워드는 디스코드 대화에서 찾음
         m.USAGE.clear()
         gem, sfw0, sfw_sp0 = m.gemini, m.sfw, m.sfw_sp
@@ -539,6 +571,8 @@ class App:
                 prompt += PIC_NOTE.format(n=len(pics))
             if extra_rule.strip():                       # 서버 이모지 · 스티커 쓰는 법
                 prompt += '\n\n# 디스코드에서 쓰는 것 (글씨 꾸미기 · 서버 이모지 · 스티커)' + extra_rule
+            if note:                                     # 이번 차례에만 알려 줄 상황 (카톡 봐 · 카톡으로 부탁받음 등)
+                prompt += '\n\n# 지금 상황\n' + note
             if room:                                     # /수위지침: 캐릭터 설정과 같은 시스템 지침 자리에 (더 잘 따름)
                 system = (m.SysPrompt(system.stable, (str(system.rest or '') + room).strip()) if hasattr(system, 'stable')
                           else str(system) + room)

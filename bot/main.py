@@ -28,7 +28,7 @@ import discord
 from discord import app_commands
 
 from . import secrets_src
-from .chars import LOCK, SYNC_NOTE, VOICES, Roster, cred_info, tts
+from .chars import LOCK, SYNC_NOTE, VOICES, Roster, cred_info, sync_files, talk_dispatch, talk_put, tts
 from .store import MEM_MODES, NSFW_MODES, Store
 
 logging.basicConfig(level=logging.INFO, format='%(asctime)s %(levelname)s %(message)s')
@@ -444,8 +444,8 @@ async def nsfw_of(ch, conf):
     return (conf or {}).get('nsfw') or 'off'
 
 
-async def speak(ch, conf, c):
-    """캐릭터 c 가 한 차례 말함 → 보낸 메시지 수"""
+async def speak(ch, conf, c, peek=False, note=''):
+    """캐릭터 c 가 한 차례 말함 → 보낸 메시지 수. peek: 앱 카톡을 방금 확인함, note: 이번 차례 상황"""
     if over_cap():
         return 0
     thread = await get_thread(ch)
@@ -459,7 +459,7 @@ async def speak(ch, conf, c):
             out, use = await asyncio.to_thread(locked, c.app.speak, c.cid, f'c:{c.key}', info, thread,
                                                conf.get('mem') or 'summary', extra_short(ch), scan,
                                                (store.d.get('names') or {}).get(c.key, ''), dc_models(c), pics, nsfw,
-                                               server_rule(ch, c), room_rule(conf))
+                                               server_rule(ch, c), room_rule(conf), peek, note)
     except Exception as e:
         warn(f'{c.app.name} 답 못 씀', e)
         return 0
@@ -477,6 +477,7 @@ async def speak(ch, conf, c):
         try:
             await send(ch, c, kind, v)
             n += 1
+            store.d.setdefault('last_ch', {})[c.key] = ch.id       # 앱에서 "디코에 말해" 하면 여기로
         except discord.HTTPException as e:
             warn('못 보냄', e)
             break
@@ -499,14 +500,27 @@ async def round_(ch, st):
         return
     txt = ' '.join(tail)
     called = [c for c in chars if c.key in calls or c.called(txt, dname(c))]
-    resp = called or [c for c in chars if random.random() < talk(c)] or [random.choices(chars, [talk(c) + 0.05 for c in chars])[0]]
+    who_ = [c for c in called] or (chars if len(chars) == 1 else [])      # "카톡 봐 / 보내" 를 들을 캐릭터
+    see = who_ if KT_SEE.search(txt) else []
+    kt_send = who_ if KT_SEND.search(txt) else []
+    for c in see:                                    # 앱 카톡 최신으로 받기 (그 캐릭터 카톡 파일만)
+        with contextlib.suppress(Exception):
+            await asyncio.to_thread(sync_files, c.app.name, c.app.root, [chat_path(c)])
+    resp = called or kt_send or see or [c for c in chars if random.random() < talk(c)] or [random.choices(chars, [talk(c) + 0.05 for c in chars])[0]]
     random.shuffle(resp)
     for i, c in enumerate(resp):
         if st['dirty']:
             return
         if i:
             await asyncio.sleep(random.uniform(1.5, 4))
-        await speak(ch, conf, c)
+        nt = []
+        if c in see:
+            nt.append('방금 디스코드에서 카톡(앱)을 확인해 보라는 말을 듣고 휴대폰으로 카톡을 열어 봤어. 위 기억의 "앱 카톡에서 최근 나눈 대화" 가 방금 본 카톡이야. 본 내용에 맞게 반응해 (없는 내용은 지어내지 말고).')
+        if c in kt_send:
+            nt.append('방금 디스코드에서 카톡을 보내 달라는 말을 들었어. 카톡은 따로 바로 보낼 거니까 여기선 짧게 반응만 해 (예: 보낼게, 보냈어 같은 식으로 캐릭터 말투대로).')
+        await speak(ch, conf, c, peek=c in see, note='\n'.join(nt))
+        if c in kt_send:
+            asyncio.create_task(kakao_send(ch, c, tail))
     bot_max = int(getattr(chars[0].app.mod, 'GRP_BOT_MAX', 8) or 8)
     for _ in range(CHAIN_ROUNDS):                    # 캐릭터끼리 받아치기
         if len(chars) < 2 or st['dirty'] or random.random() > CHAIN_P:
@@ -527,6 +541,109 @@ async def round_(ch, st):
         await speak(ch, conf, random.choices(pool, [talk(c) + 0.05 for c in pool])[0])
     await keep_recent(ch, chars)
     await summarize(ch, chars)
+
+
+KT_SEE = re.compile(r'(카톡|카카오톡|톡방)\s*(?:을|를|좀|한\s*번|다시|방금|지금)*\s*(?:봐|봤|확인|체크|읽)')
+KT_SEND = re.compile(r'(카톡|카카오톡)\s*(?:을|를|좀|으로|한\s*번|하나|나한테|한테|에)*\s*(?:보내|해|남겨|날려|줘|걸어)')
+DC_SAY = re.compile(r'(디코|디스코드)\S{0,3}\s*(?:에|에서|방|채널)?\s*(?:좀|가서|들어가서|한\s*번|와서)*\s*(?:말|얘기|보내|올려|남겨|인사|가봐|가 봐|가서|와|들어가)')
+
+
+def chat_path(c):
+    return 'data/chat.json' if c.cid == 'main' else f'data/chars/{c.cid}/chat.json'
+
+
+async def kakao_send(ch, c, tail):
+    """디스코드에서 \"카톡 보내\" → 디스코드 기억을 앱 서버에 먼저 넣고, 앱에 \"카톡 먼저 보내기\" 실행 요청"""
+    try:
+        await asyncio.to_thread(talk_export_once)
+        hint = f"디스코드 #{getattr(ch, 'name', '')} 에서 누군가 '{' / '.join(tail[-3:])[:300]}' 라고 하면서 카톡 보내 달라고 했어"
+        with LOCK:
+            q = c.app.mod.seal(json.dumps({'mode': 'dcnudge', 'hint': hint, 'c': c.cid}, ensure_ascii=False).encode())
+        ok, st_ = await asyncio.to_thread(talk_dispatch, c.app.name, q)
+        if not ok:
+            log.warning('[카톡 보내기 요청 실패] %s HTTP %s', c.app.name, st_)
+            LAST_FAIL[f'{c.app.name} 카톡 보내기'] = (datetime.now(KST).strftime('%m-%d %H:%M'), f'talk 서버 HTTP {st_}')
+    except Exception as e:
+        warn('카톡 보내기 요청 실패', e)
+
+
+def talk_export_once():
+    """디스코드 기억 → talk 서버의 그 캐릭터 data/(chars/<id>/)discord.json (앱이 다음 실행 때 바로 읽음). 바뀐 것만"""
+    sent = store.d.setdefault('talk_sent', {})
+    n = 0
+    for key in set(store.d['export']) | set(store.d.get('recent') or {}):
+        c = roster.chars.get(key)
+        items, recent = store.d['export'].get(key) or [], recent_for(key)
+        h = hashlib.sha1(json.dumps([items, recent], ensure_ascii=False).encode()).hexdigest()
+        if not c or not (items or recent) or sent.get(key) == h:
+            continue
+        with LOCK:
+            body = c.app.seal({'list': items, 'recent': recent, 'updated_at': datetime.now(KST).isoformat(timespec='seconds')})
+        p = 'data/discord.json' if c.cid == 'main' else f'data/chars/{c.cid}/discord.json'
+        if talk_put(c.app.name, p, body):
+            sent[key] = h
+            n += 1
+    if n:
+        store.save()
+
+
+async def talk_export_loop():
+    """30초마다: 디스코드 기억이 바뀌었으면 talk 서버에 (앱에서 \"디코 봤어?\" 하면 거의 바로 앎)"""
+    while True:
+        await asyncio.sleep(30)
+        try:
+            await asyncio.to_thread(talk_export_once)
+        except Exception as e:
+            warn('디스코드 기억을 talk 서버에 못 넣음', e)
+
+
+async def app_watch_loop():
+    """40초마다: 앱 카톡에서 \"디코에 말해 / 디스코드 가서 …\" 같은 말이 오면, 그 캐릭터가 마지막으로 말한 디스코드 채널에 와서 말함"""
+    seen = store.d.setdefault('app_seen', {})
+    while True:
+        await asyncio.sleep(40)
+        for a in list(roster.apps.values()):
+            cs = [x for x in roster.chars.values() if x.app is a]
+            try:                                         # 캐릭터 카톡 파일만 (바뀐 것만, 보통 0개)
+                if not cs or not await asyncio.to_thread(sync_files, a.name, a.root, [chat_path(x) for x in cs]):
+                    if all(seen.get(x.key) for x in cs):
+                        continue
+            except Exception as e:
+                warn('앱 카톡 못 받음', e)
+                continue
+            for c in cs:
+                try:
+                    rows, last = await asyncio.to_thread(locked, c.app.user_rows, c.cid, seen.get(c.key) or '~')
+                except (SystemExit, Exception) as e:
+                    warn('앱 카톡 못 읽음', e)
+                    continue
+                if not seen.get(c.key):                  # 처음엔 지금까지 것은 건너뜀
+                    seen[c.key] = last
+                    store.save()
+                    continue
+                if last <= seen[c.key]:
+                    continue
+                seen[c.key] = last
+                store.save()
+                want = [t for at, t in rows if DC_SAY.search(t)]
+                if want:
+                    asyncio.create_task(dc_from_app(c, want[-1]))
+
+
+async def dc_from_app(c, text):
+    """앱 카톡에서 디스코드로 가 달라고 함 → 그 캐릭터가 마지막으로 말한 채널에서 한 차례 말함"""
+    cid = (store.d.get('last_ch') or {}).get(c.key)
+    ch = client.get_channel(int(cid)) if cid else None
+    if not ch:
+        log.info('[앱 → 디스코드] %s: 말할 채널을 모름 (디스코드에서 한 번 말한 뒤부터 됨)', c.app.name)
+        return
+    conf = conf_for(ch)
+    if c not in active(conf):
+        return
+    note = (f"방금 {c.user_name}이(가) 카톡(앱)으로 '{text[:300]}' 라고 했어. 그래서 지금 이 디스코드 채널에 와서 말하는 거야. "
+            '카톡에서 부탁받은 대로 자연스럽게 말해.')
+    await speak(ch, conf, c, peek=True, note=note)
+    await keep_recent(ch, active(conf))
 
 
 def who_for(c, d, chars):
@@ -1430,6 +1547,8 @@ async def on_ready():
         client._loops = True
         asyncio.create_task(refresh_loop())
         asyncio.create_task(export_loop())
+        asyncio.create_task(talk_export_loop())
+        asyncio.create_task(app_watch_loop())
         asyncio.create_task(start_char_bots())
         asyncio.create_task(voice_loop())
     use_main_bot()
