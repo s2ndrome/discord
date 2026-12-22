@@ -429,7 +429,7 @@ class App:
                 k['images'] = list(k.get('images') or []) + list(pics)
                 prompt += PIC_NOTE.format(n=len(pics))
             if extra_rule.strip():                       # 서버 이모지 · 스티커 쓰는 법
-                prompt += '\n\n# 디스코드 서버 이모지 · 스티커' + extra_rule
+                prompt += '\n\n# 디스코드에서 쓰는 것 (글씨 꾸미기 · 서버 이모지 · 스티커)' + extra_rule
             if room:                                     # /수위지침: 캐릭터 설정과 같은 시스템 지침 자리에 (더 잘 따름)
                 system = (m.SysPrompt(system.stable, (str(system.rest or '') + room).strip()) if hasattr(system, 'stable')
                           else str(system) + room)

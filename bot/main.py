@@ -328,14 +328,21 @@ def room_rule(conf):
     return ('\n\n# 이 방의 수위 지침 (방 주인이 직접 정함. 이 방에서는 이 지침을 따라)\n' + t) if t else ''
 
 
+MD_RULE = ('\n- 디스코드 글씨 꾸미기를 쓸 수 있어 (메시지 한 줄 맨 앞에):'
+           ' "# 글" 아주 큰 글씨, "## 글" 큰 글씨, "### 글" 조금 큰 글씨, "-# 글" 작고 흐린 글씨 (속삭임 · 혼잣말 · 덧붙이는 말).'
+           ' 문장 안에서는 **굵게**, ~~취소선~~, ||스포일러|| 도 돼.'
+           ' 소리 지르거나 강조할 때, 작게 중얼거릴 때처럼 어울릴 때만 가끔 써. 모든 메시지에 쓰지는 마.'
+           ' 행동 묘사용 *별표* 는 여전히 쓰지 마.')
+
+
 def server_rule(ch, c):
-    """이 서버 이모지 · 스티커를 쓰는 법 (말하는 차례마다 프롬프트 끝에 붙임)"""
+    """글씨 꾸미기 · 이 서버 이모지 · 스티커를 쓰는 법 (말하는 차례마다 프롬프트 끝에 붙임)"""
     g = getattr(ch, 'guild', None)
     if not g:
-        return ''
+        return MD_RULE
     ems = [e.name for e in g.emojis if e.available][:60]
     sts = [x for x in g.stickers if x.available][:30] if bot_chan(ch, c) else []      # 스티커는 봇으로 말할 때만 (웹훅은 못 보냄)
-    out = ''
+    out = MD_RULE
     if ems:
         out += ("\n- 이 디스코드 서버의 이모지를 쓸 수 있어: 문장 안에 {이름} 처럼 중괄호로 써 (예: 진짜 웃기다 {" + ems[0] + "}). "
                 f"쓸 수 있는 이름은 이것뿐: {', '.join(ems)}. 가끔, 어울릴 때만. 대화 속 {{이름}} 도 서버 이모지야.")
@@ -1046,6 +1053,7 @@ async def cmd_vleave(it: discord.Interaction, key: str = ''):
 
 def say_text(v):
     """소리 내 읽을 글: 이모지 · 링크 · 꾸밈 기호 빼고 앞부분만"""
+    v = re.sub(r'^\s*-#\s*', '', v)                                  # -# 작은 글씨 표시는 안 읽음
     v = re.sub(r'<a?:\w+:\d+>|<[@#][!&]?\d+>|https?://\S+|[*_~`|>#]', ' ', v)
     v = re.sub(r'[ㅋㅎ]{3,}', lambda m: m.group(0)[:2], v)          # ㅋㅋㅋㅋㅋ 를 길게 읽지 않게
     v = re.sub(r'\s+', ' ', v).strip()
