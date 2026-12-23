@@ -50,6 +50,9 @@ DSTK = re.compile(r'\[\s*서버스티커\s*=\s*([^\]]{1,40}?)\s*\]')
 PIC_NOTE = ("\n\n# 첨부한 그림\n대화 속 '(… N번 · 첨부)' 표시가 붙은 것들을 순서대로 1번부터 {n}장 첨부했어. "
             "'사진 N번' 은 사람이 디스코드에 올린 실제 사진이야. '스티커 · 이모지 = 그림 N번' 은 디스코드 스티커 · 이모지 그림이야 (실제 사진 아님, 기분 · 반응 표현). "
             "직접 보고 무엇인지 알아본 뒤 그 내용에 맞게 반응해. 안 보이는 걸 지어내지는 마.")
+MEDIA_NOTE = ("\n\n# 첨부한 음성 · 동영상\n대화 속 '(음성 파일 N번 · 첨부)', '(동영상 파일 N번 · 첨부)' 표시가 붙은 것들을 순서대로 1번부터 {n}개 첨부했어 (그림 뒤에). "
+              "직접 듣고 · 보고 무슨 말 · 무슨 장면인지 알아들은 뒤 그 내용에 자연스럽게 반응해. 음성 메시지면 그 사람이 너한테 말로 한 거야. "
+              "들리지 않거나 알아듣기 어려운 건 지어내지 말고 솔직하게.")
 CHAR_HOW = '{user}와(과) 친한 다른 캐릭터야 ({app} 쪽). 따로 정해진 관계가 없으니 처음 알게 된 사이처럼, 캐릭터 성격대로 대해.'
 SUM_SP = '너는 대화 기록을 간결하게 정리하는 비서야.'
 
@@ -629,9 +632,14 @@ class App:
             m.sfw, m.sfw_sp = (lambda t: t), (lambda sp: sp)
 
         def wrapped(model_list, system, prompt, *a, **k):
-            if pics:                                     # 사람이 올린 사진: 앱 디엠처럼 직접 보여 줌
-                k['images'] = list(k.get('images') or []) + list(pics)
-                prompt += PIC_NOTE.format(n=len(pics))
+            ims = [p for p in pics if p[0].startswith('image/')]
+            med = [p for p in pics if not p[0].startswith('image/')]
+            if ims:                                      # 사람이 올린 사진: 앱 디엠처럼 직접 보여 줌
+                k['images'] = list(k.get('images') or []) + ims
+                prompt += PIC_NOTE.format(n=len(ims))
+            if med:                                      # 음성 · 동영상: Gemini 만 들을 수 있음 (Claude 모델이면 안 감)
+                k['extra'] = list(k.get('extra') or []) + [{'inlineData': {'mimeType': t, 'data': d}} for t, d in med]
+                prompt += MEDIA_NOTE.format(n=len(med))
             if extra_rule.strip():                       # 서버 이모지 · 스티커 쓰는 법
                 prompt += '\n\n# 디스코드에서 쓰는 것 (글씨 꾸미기 · 서버 이모지 · 스티커)' + extra_rule
             if note:                                     # 이번 차례에만 알려 줄 상황 (카톡 봐 · 카톡으로 부탁받음 등)

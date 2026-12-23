@@ -157,8 +157,10 @@ def entry(msg):
                 imgs.append({'kind': 'sticker', 'name': st_.name, 'url': st_.url})
         imgs += [{'kind': 'photo', 'att': a} for a in msg.attachments
                  if (a.content_type or '').startswith('image/') and a.size < 15_000_000]
+        imgs += [{'kind': media_kind(a), 'att': a} for a in msg.attachments if media_kind(a) and a.size <= MEDIA_BYTES]
         if msg.attachments and text:
-            text += ' (사진도 보냄)'
+            ks = {media_kind(a) or 'photo' for a in msg.attachments}
+            text += ' (' + '·'.join(x for k_, x in (('photo', '사진'), ('audio', '음성'), ('video', '동영상')) if k_ in ks) + '도 보냄)'
         call = [BOT_OWNER[u.id] for u in msg.mentions if u.id in BOT_OWNER]       # @캐릭터봇 멘션
         r = msg.reference.resolved if msg.reference else None
         if isinstance(r, discord.Message):                                          # 캐릭터 말에 답장 = 그 캐릭터 부름
@@ -419,6 +421,23 @@ def over_cap():
     return True
 
 
+MEDIA_BYTES, MEDIA_MAX = 12_000_000, 2          # 음성 · 동영상: 한 파일 12MB 까지, 한 번에 2개까지 (Gemini 에 직접 보여 줌)
+MEDIA_OK = {'audio/ogg', 'audio/mpeg', 'audio/mp3', 'audio/wav', 'audio/x-wav', 'audio/aac', 'audio/flac', 'audio/mp4', 'audio/x-m4a', 'audio/webm',
+            'video/mp4', 'video/quicktime', 'video/webm', 'video/mpeg', 'video/3gpp', 'video/x-msvideo'}
+
+
+def media_kind(a):
+    t = (a.content_type or '').split(';')[0].strip().lower()
+    if not t and a.filename.lower().endswith('.ogg'):
+        t = 'audio/ogg'
+    return ('audio' if t.startswith('audio/') else 'video') if t in MEDIA_OK else ''
+
+
+def media_mime(a):
+    t = (a.content_type or '').split(';')[0].strip().lower() or 'audio/ogg'
+    return {'audio/x-m4a': 'audio/mp4', 'audio/x-wav': 'audio/wav', 'audio/mpeg': 'audio/mp3', 'video/x-msvideo': 'video/avi'}.get(t, t)
+
+
 def jpeg(raw):
     from PIL import Image
     im = Image.open(io.BytesIO(raw))
@@ -436,16 +455,28 @@ async def pics_for(thread, c):
     k = len(thread)
     while k and thread[k - 1]['from_acc'] != f'c:{c.key}':
         k -= 1
-    want = [(d, a) for d in thread[max(k, len(thread) - 24):] for a in d.get('imgs') or []][-PIC_MAX:]
-    pics, label = [], {}
+    recent = [(d, a) for d in thread[max(k, len(thread) - 24):] for a in d.get('imgs') or []]
+    want = ([x for x in recent if x[1]['kind'] not in ('audio', 'video')][-PIC_MAX:] +
+            [x for x in recent if x[1]['kind'] in ('audio', 'video')][-MEDIA_MAX:])
+    pics, label, nm = [], {}, 0
     for d, a in want:
+        if a['kind'] in ('audio', 'video'):
+            try:
+                raw = await a['att'].read()
+            except Exception as e:
+                warn('음성 · 동영상 못 받음', e)
+                continue
+            pics.append((media_mime(a['att']), base64.b64encode(raw).decode()))
+            nm += 1
+            label.setdefault(id(d), []).append(f"{'음성' if a['kind'] == 'audio' else '동영상'} 파일 {nm}번")
+            continue
         try:
             raw = await a['att'].read() if a['kind'] == 'photo' else await asyncio.to_thread(fetch_img, a['url'])
             pics.append(('image/jpeg', await asyncio.to_thread(jpeg, raw)))
         except Exception as e:
             warn('그림 못 받음', e)
             continue
-        n = len(pics)
+        n = len(pics) - nm
         label.setdefault(id(d), []).append(f'사진 {n}번' if a['kind'] == 'photo' else
                                            f"스티커 '{a['name']}' = 그림 {n}번 (실제 사진 아님)" if a['kind'] == 'sticker' else
                                            '{' + a['name'] + '}' + f" 이모지 = 그림 {n}번 (실제 사진 아님)")
