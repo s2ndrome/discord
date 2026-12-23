@@ -1246,6 +1246,8 @@ async def cmd_vjoin(it: discord.Interaction, key: str, read: bool = True):
         VOICE_SRC[(key, it.guild_id)] = {it.channel_id, vch.id}
     else:
         VOICE_SRC.pop((key, it.guild_id), None)
+    store.d.setdefault('vjoin', {})[f'{key}|{it.guild_id}'] = {'ch': vch.id, 'src': sorted(VOICE_SRC.get((key, it.guild_id)) or [])}
+    store.save()
     note = (f' 이 채널 · 음성채팅 채팅창에서 한 말을 목소리 ({voice_name(c)}) 로 읽어요.' if read else ' (목소리로 읽기는 꺼 둠)')
     if read and not opus_ready():
         note += ' 그런데 지금 VM 에 소리 부품(libopus)이 없어서 못 읽어요. VM 에서 update.sh 를 한 번 돌려 주세요.'
@@ -1264,7 +1266,10 @@ async def cmd_vtest(it: discord.Interaction, key: str):
     g = cb.get_guild(it.guild_id) if cb.is_ready() else None
     vc = g.voice_client if g else None
     if not vc or not vc.is_connected():
-        return await it.followup.send(f'{dname(c)} 이(가) 이 서버 음성채팅에 없어요. /음성 들어가기 먼저.', ephemeral=True)
+        ghost = g and g.me and g.me.voice and g.me.voice.channel
+        return await it.followup.send(f'{dname(c)} 이(가) 지금 소리 연결이 없어요.' +
+                                      (' 화면에는 음성채팅에 있는 것처럼 보이지만, 봇이 다시 켜지면서 연결이 끊긴 거예요. /음성 들어가기 를 한 번 더 써 주세요.'
+                                       if ghost else ' /음성 들어가기 먼저.'), ephemeral=True)
     st_ = vc._connection
     src = VOICE_SRC.get((key, it.guild_id)) or set()
     out.append(f'· 연결: 됨 ({vc.channel.name}) · 지연 {vc.latency * 1000:.0f}ms')
@@ -1313,6 +1318,8 @@ async def cmd_vleave(it: discord.Interaction, key: str = ''):
             continue
         g = cb.get_guild(it.guild_id) if cb.is_ready() else None
         VOICE_SRC.pop((k, it.guild_id), None)
+        if (store.d.get('vjoin') or {}).pop(f'{k}|{it.guild_id}', None):
+            store.save()
         if g and g.voice_client:
             with contextlib.suppress(Exception):
                 await g.voice_client.disconnect(force=True)
@@ -1473,6 +1480,34 @@ async def voice_diag(it, c):
             + ('성공' if pcm else f'실패 {err}' + (' (Cloud Text-to-Speech API 를 켜야 함)' if '403' in err else ''))]
 
 
+async def voice_rejoin(cl):
+    """봇이 다시 켜지면 (업데이트 등) 전에 있던 음성채팅에 다시 들어감. 사람이 아무도 없으면 안 들어가고 잊음"""
+    await asyncio.sleep(5)
+    for jk, v in list((store.d.get('vjoin') or {}).items()):
+        key, gid = jk.rsplit('|', 1)
+        if CHAR_BOTS.get(key) is not cl:
+            continue
+        g = cl.get_guild(int(gid))
+        vch = g.get_channel(v['ch']) if g else None
+        bots = {x.user.id for x in CHAR_BOTS.values() if x.user} | set(BOT_OWNER)
+        if not vch or not [u for u in vch.voice_states if u not in bots]:
+            store.d['vjoin'].pop(jk, None)
+            store.save()
+            continue
+        try:
+            if g.voice_client:
+                with contextlib.suppress(Exception):
+                    await g.voice_client.disconnect(force=True)
+            await vch.connect(self_deaf=True, timeout=60)
+            if v.get('src'):
+                VOICE_SRC[(key, g.id)] = set(v['src'])
+            log.info('[음성채팅 다시 들어감] %s', key.split(':')[0])
+            if roster.chars.get(key):
+                vstat(roster.chars[key], '다시들어감')
+        except Exception as e:
+            warn('음성채팅 다시 못 들어감', e)
+
+
 async def voice_loop():
     """음성채팅에 사람이 없으면 캐릭터 봇이 나감 (1분마다 봄)"""
     while True:
@@ -1482,6 +1517,11 @@ async def voice_loop():
             for vc in list(getattr(cb, 'voice_clients', [])):
                 try:
                     if not [u for u in vc.channel.voice_states if u not in bots]:
+                        k_ = next((k for k, x in CHAR_BOTS.items() if x is cb and f'{k}|{vc.guild.id}' in (store.d.get('vjoin') or {})), None)
+                        if k_:
+                            store.d['vjoin'].pop(f'{k_}|{vc.guild.id}', None)
+                            VOICE_SRC.pop((k_, vc.guild.id), None)
+                            store.save()
                         await vc.disconnect(force=True)
                 except Exception as e:
                     warn('음성채팅 나가기 실패', e)
@@ -1687,6 +1727,7 @@ async def run_char_bot(key, token):
             store.save()
         await fit_bot(key)
         log.info('캐릭터 전용 봇 연결됨 · 서버 %d개', len(cb.guilds))
+        asyncio.create_task(voice_rejoin(cb))
 
     @cb.event
     async def on_guild_join(g):
@@ -1754,6 +1795,7 @@ async def on_ready():
     for ch_id, hooks in store.d['hooks'].items():
         for key, info in hooks.items():
             HOOK_OWNER[int(info['id'])] = key
+    asyncio.create_task(voice_rejoin(client))
     if not getattr(client, '_loops', False):
         client._loops = True
         asyncio.create_task(refresh_loop())
