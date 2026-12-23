@@ -399,6 +399,8 @@ async def send(ch, c, kind, v):
             return
         except (discord.Forbidden, discord.NotFound) as e:
             warn('전용 봇으로 못 보냄 → 웹훅으로', e)
+    if kind == 'text' and getattr(ch, 'guild', None) and VOICE_SRC.get((c.key, ch.guild.id)):
+        vstat(c, '웹훅으로보내서_안읽음' if not bc else '봇으로못보내서_안읽음')
     wh = await hook_for(ch, c)
     kw = {'username': hook_name(c), 'wait': True, 'allowed_mentions': discord.AllowedMentions.none()}
     if isinstance(ch, discord.Thread):
@@ -1366,7 +1368,11 @@ async def voice_worker(key, q):
             done = asyncio.Event()
             while vc.is_playing():                   # 혹시 다른 소리가 나오는 중이면 끝날 때까지
                 await asyncio.sleep(0.3)
-            vc.play(discord.PCMAudio(io.BytesIO(pcm)), after=lambda e: loop.call_soon_threadsafe(done.set))
+            def after(e, c=c):
+                if e:
+                    vstat(c, '재생중오류', type(e).__name__)
+                loop.call_soon_threadsafe(done.set)
+            vc.play(discord.PCMAudio(io.BytesIO(pcm)), after=after)
             vstat(c, '재생')
             with contextlib.suppress(asyncio.TimeoutError):
                 await asyncio.wait_for(done.wait(), timeout=len(pcm) / 192000 + 10)
