@@ -1285,7 +1285,12 @@ async def cmd_vtest(it: discord.Interaction, key: str):
     if VERR:
         out.append('· 연결 안 오류: ' + ' / '.join(VERR[-3:]))
     dv = getattr(st_, 'dave_protocol_version', 0)
-    out.append(f"· 암호화(DAVE): 버전 {dv} · " + ('준비됨' if getattr(st_, 'can_encrypt', False) else ('준비 안 됨 → 소리가 안 들릴 수 있음' if dv else '안 씀')))
+    try:
+        import importlib.metadata as _md
+        dvv = _md.version('davey')
+    except Exception:
+        dvv = '?'
+    out.append(f"· 암호화(DAVE · davey {dvv}): 버전 {dv} · " + ('준비됨' if getattr(st_, 'can_encrypt', False) else ('준비 안 됨 → 소리가 안 들릴 수 있음' if dv else '안 씀')))
     if not opus_ready():
         out.append('· libopus: 없음 → 소리 못 냄')
         return await it.followup.send('\n'.join(out), ephemeral=True)

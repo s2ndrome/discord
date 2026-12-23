@@ -2,3 +2,5 @@ discord.py[voice]>=2.7,<3
 cryptography
 pillow
 anthropic[vertex]
+# 디스코드 음성 암호화(DAVE). discord.py 2.7.1 은 davey 0.1 에 맞춰져 있음 (0.2 부터는 준비 완료가 안 돼서 소리가 안 들림)
+davey>=0.1.6,<0.2
