@@ -1383,8 +1383,7 @@ async def nsfw_diag(it, c):
     """/진단 수위 부분: 이 채널 수위 옵션 · 앱 설정의 수위 지침 줄 수 · 안전 필터 · 모델 (Claude 면 수위 지침을 잘 안 따름)"""
     conf = (conf_for(it.channel) if it.channel else None) or {}
     mode = await nsfw_of(it.channel, conf, c) if it.channel else 'off'
-    if (store.d.get('nsfw_char') or {}).get(c.key):
-        mode += ' (캐릭터 설정)'
+    own = (store.d.get('nsfw_char') or {}).get(c.key)
     try:
         d = await asyncio.to_thread(locked, c.app.nsfw_info, c.cid, dc_models(c))
     except (SystemExit, Exception) as e:
@@ -1397,7 +1396,8 @@ async def nsfw_diag(it, c):
         warn_.append('Claude 모델은 수위 지침을 잘 안 따름 → /캐릭터 모델 로 gemini 모델을 정하면 됨')
     if d['safety'] != 'off':
         warn_.append('앱의 안전 필터가 켜져 있어서 수위 높은 답이 막힐 수 있음 (앱 설정에서 끄기)')
-    return [f"· 수위: 이 채널 '{mode}' · {kept} · /수위지침 {'있음' if (conf.get('nsfw_text') or '').strip() else '없음'}",
+    room = '없음' if not (conf.get('nsfw_text') or '').strip() else ('있지만 이 캐릭터는 안 씀 (캐릭터 수위 끔)' if own == 'off' else '있음 (씀)')
+    return [f"· 수위: '{mode}'" + (' (캐릭터 설정)' if own else ' (채널 설정)') + f" · {kept} · /수위지침 {room}",
             f"· 모델 {', '.join(d['models']) or '?'} · 안전 필터 {SAFETY_KO.get(d['safety'], d['safety'])}"] + [f'· [!] {w}' for w in warn_]
 
 
