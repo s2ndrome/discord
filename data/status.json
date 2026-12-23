@@ -1,13 +1,13 @@
 {
  "apps": {
-  "t": "talk 서버에서 못 받음 (list-429)",
-  "cotalk": "talk 서버에서 못 받음 (list-429)"
+  "t": "ok",
+  "cotalk": "ok"
  },
- "code": "talk 저장소(예비)",
+ "code": "talk 서버",
  "chars": 2,
  "voice": {},
  "opus": true,
  "talk_put": "아직",
  "version": "",
- "at": "12-24 04:34"
+ "at": "12-24 04:44"
 }
