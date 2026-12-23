@@ -1252,6 +1252,55 @@ async def cmd_vjoin(it: discord.Interaction, key: str, read: bool = True):
     await it.followup.send(f'{dname(c)} 들어왔어요.{note} 사람이 다 나가면 알아서 나가요.', ephemeral=True)
 
 
+@vgrp.command(name='시험', description='음성채팅에 있는 캐릭터가 시험 문장을 소리 내 읽고, 어느 단계까지 됐는지 보여 줌')
+@app_commands.rename(key='캐릭터')
+@app_commands.autocomplete(key=ac_bots)
+async def cmd_vtest(it: discord.Interaction, key: str):
+    cb, c = CHAR_BOTS.get(key), roster.chars.get(key)
+    if not cb or not c:
+        return await it.response.send_message('그런 캐릭터 봇이 없어요.', ephemeral=True)
+    await it.response.defer(ephemeral=True)
+    out = []
+    g = cb.get_guild(it.guild_id) if cb.is_ready() else None
+    vc = g.voice_client if g else None
+    if not vc or not vc.is_connected():
+        return await it.followup.send(f'{dname(c)} 이(가) 이 서버 음성채팅에 없어요. /음성 들어가기 먼저.', ephemeral=True)
+    st_ = vc._connection
+    src = VOICE_SRC.get((key, it.guild_id)) or set()
+    out.append(f'· 연결: 됨 ({vc.channel.name}) · 지연 {vc.latency * 1000:.0f}ms')
+    out.append('· 읽는 채널: ' + ('이 채널 포함' if it.channel_id in src else ('다른 채널만' if src else '없음 (읽기 꺼짐)')))
+    dv = getattr(st_, 'dave_protocol_version', 0)
+    out.append(f"· 암호화(DAVE): 버전 {dv} · " + ('준비됨' if getattr(st_, 'can_encrypt', False) else ('준비 안 됨 → 소리가 안 들릴 수 있음' if dv else '안 씀')))
+    if not opus_ready():
+        out.append('· libopus: 없음 → 소리 못 냄')
+        return await it.followup.send('\n'.join(out), ephemeral=True)
+    pcm, err = await asyncio.to_thread(tts, c.app.name, await asyncio.to_thread(voice_name, c), '시험이에요. 이 목소리 들리세요?')
+    if not pcm:
+        out.append(f'· 목소리 만들기: 실패 ({err})')
+        return await it.followup.send('\n'.join(out), ephemeral=True)
+    out.append(f'· 목소리 만들기: 성공 ({len(pcm) / 192000:.1f}초)')
+    loop, done, res = asyncio.get_running_loop(), asyncio.Event(), {}
+
+    def after(e):
+        res['e'] = e
+        loop.call_soon_threadsafe(done.set)
+    while vc.is_playing():
+        await asyncio.sleep(0.3)
+    seq0 = getattr(vc, 'sequence', 0)
+    try:
+        vc.play(discord.PCMAudio(io.BytesIO(pcm)), after=after)
+    except Exception as e:
+        out.append(f'· 재생: 시작 못 함 ({type(e).__name__}: {str(e)[:80]})')
+        return await it.followup.send('\n'.join(out), ephemeral=True)
+    with contextlib.suppress(asyncio.TimeoutError):
+        await asyncio.wait_for(done.wait(), timeout=len(pcm) / 192000 + 10)
+    n = (getattr(vc, 'sequence', 0) - seq0) % 65536
+    e = res.get('e')
+    out.append(f'· 재생: ' + (f'오류 ({type(e).__name__}: {str(e)[:80]})' if e else f'끝남 · 소리 조각 {n}개 보냄'))
+    out.append('들렸으면 정상이에요. 안 들렸으면 이 화면을 캡처해 주세요.')
+    await it.followup.send('\n'.join(out), ephemeral=True)
+
+
 @vgrp.command(name='나가기', description='캐릭터를 음성채팅에서 내보내기 (비우면 전부)')
 @app_commands.rename(key='캐릭터')
 @app_commands.autocomplete(key=ac_bots)
