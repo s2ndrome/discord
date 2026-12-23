@@ -1228,6 +1228,8 @@ async def cmd_vjoin(it: discord.Interaction, key: str, read: bool = True):
     except Exception as e:
         trace = [x for x in VTRACE.lines if 'voice' in x.lower() or 'close' in x.lower() or 'dave' in x.lower()][-4:]
         log.warning('[음성채팅 못 들어감] %s · 단계: %s', type(e).__name__, ' / '.join(trace)[:400] or '기록 없음')
+        vstat(c, '들어가기실패')
+        vstat(c, '들어가기오류', type(e).__name__ + (' · 서버주소 받음' if any('Endpoint found' in x for x in VTRACE.lines) else ' · 서버주소 못 받음'))
         stage = ' / '.join(trace)[-600:]
         if not any('Endpoint found' in x for x in VTRACE.lines):
             hint = '디스코드가 음성 서버를 안 알려 줌 (보통 권한 문제나 디스코드 쪽 일시 장애)'
@@ -1237,6 +1239,7 @@ async def cmd_vjoin(it: discord.Interaction, key: str, read: bool = True):
             if g.voice_client:
                 await g.voice_client.disconnect(force=True)
         return await it.followup.send(f'못 들어갔어요 ({type(e).__name__}). {hint}.\n단계: {stage or "기록 없음"}', ephemeral=True)
+    vstat(c, '들어가기성공')
     if read:
         VOICE_SRC[(key, it.guild_id)] = {it.channel_id, vch.id}
     else:
@@ -1275,11 +1278,25 @@ def say_text(v):
     return v[:TTS_MAX]
 
 
+VSTAT = {}       # 앱 → 음성 숫자 (상태 파일에. 대화 내용 없음)
+
+
+def vstat(c, k, v=1):
+    d = VSTAT.setdefault(c.app.name, {})
+    if isinstance(v, int):
+        d[k] = d.get(k, 0) + v
+    else:
+        d[k] = v
+
+
 def read_aloud(ch, c, v):
     """캐릭터가 음성채팅에 있고 이 채널 글을 읽기로 했으면 대기열에 넣음 (보내는 건 안 기다림)"""
     g = getattr(ch, 'guild', None)
     src = VOICE_SRC.get((c.key, g.id)) if g else None
-    if not src or not ({ch.id, getattr(ch, 'parent_id', None)} & src):
+    if not src:
+        return
+    if not ({ch.id, getattr(ch, 'parent_id', None)} & src):
+        vstat(c, '다른채널이라_안읽음')
         return
     text = say_text(v)
     if not re.search(r'[\w가-힣]', text):
@@ -1290,6 +1307,7 @@ def read_aloud(ch, c, v):
         asyncio.create_task(voice_worker(c.key, q))
     with contextlib.suppress(asyncio.QueueFull):
         q.put_nowait((g.id, text))
+        vstat(c, '읽을것')
 
 
 def voice_name(c):
@@ -1329,10 +1347,14 @@ async def voice_worker(key, q):
             g = cb.get_guild(gid) if cb and cb.is_ready() else None
             vc = g.voice_client if g else None
             if not c or not vc or not vc.is_connected() or not opus_ready():
+                if c:
+                    vstat(c, '음성연결없음' if not (vc and vc.is_connected()) else 'libopus없음')
                 continue
             voice = await asyncio.to_thread(voice_name, c)
             pcm, err = await asyncio.to_thread(tts, c.app.name, voice, text)
             if not pcm:
+                vstat(c, '목소리실패')
+                vstat(c, '목소리오류', str(err)[:60])
                 log.warning('[%s 목소리 실패] %s', c.app.name, err)
                 LAST_FAIL[f'{c.app.name} 목소리'] = (datetime.now(KST).strftime('%m-%d %H:%M'), err)
                 continue
@@ -1345,10 +1367,13 @@ async def voice_worker(key, q):
             while vc.is_playing():                   # 혹시 다른 소리가 나오는 중이면 끝날 때까지
                 await asyncio.sleep(0.3)
             vc.play(discord.PCMAudio(io.BytesIO(pcm)), after=lambda e: loop.call_soon_threadsafe(done.set))
+            vstat(c, '재생')
             with contextlib.suppress(asyncio.TimeoutError):
                 await asyncio.wait_for(done.wait(), timeout=len(pcm) / 192000 + 10)
         except Exception as e:
             warn('목소리 못 냄', e)
+            if roster.chars.get(key):
+                vstat(roster.chars[key], '재생오류', type(e).__name__)
 
 
 SAFETY_KO = {'off': '꺼짐', 'high': '아주 심한 것만 막음', 'medium': '중간 이상 막음'}
@@ -1540,7 +1565,8 @@ TALK_PUT_N = [0, 0]      # talk 서버에 디스코드 기억 넣기 [성공, �
 def status_once(token):
     """봇 상태 (연결 됐는지만, 대화 내용 · 키 없음) → 이 저장소 data/status.json. 바뀌었을 때만"""
     st_ = {'apps': {n: (SYNC_NOTE.get(n) or ('ok' if n in SYNC_OK else '아직')) for n in roster.apps},
-           'code': SYNC_OK.get('code', '?'), 'chars': len(roster.chars),
+           'code': SYNC_OK.get('code', '?'), 'chars': len(roster.chars), 'voice': VSTAT,
+           'opus': opus_ready(),
            'talk_put': 'ok' if TALK_PUT_N[0] and not TALK_PUT_N[1] else (f'실패 {TALK_PUT_N[1]}' if TALK_PUT_N[1] else '아직'),
            'version': os.popen('git -C /opt/cotalk-discord rev-parse --short HEAD 2>/dev/null').read().strip()}
     h = hashlib.sha1(json.dumps(st_, sort_keys=True).encode()).hexdigest()
