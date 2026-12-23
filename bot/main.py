@@ -1274,6 +1274,16 @@ async def cmd_vtest(it: discord.Interaction, key: str):
     src = VOICE_SRC.get((key, it.guild_id)) or set()
     out.append(f'· 연결: 됨 ({vc.channel.name}) · 지연 {vc.latency * 1000:.0f}ms')
     out.append('· 읽는 채널: ' + ('이 채널 포함' if it.channel_id in src else ('다른 채널만' if src else '없음 (읽기 꺼짐)')))
+    r_ = getattr(st_, '_runner', None)
+    if r_ is None:
+        out.append('· 음성 연결 일꾼: 없음')
+    elif r_.done():
+        ex = r_.exception() if not r_.cancelled() else None
+        out.append('· 음성 연결 일꾼: 멈춤' + (f' ({type(ex).__name__}: {str(ex)[:100]})' if ex else ''))
+    else:
+        out.append('· 음성 연결 일꾼: 도는 중')
+    if VERR:
+        out.append('· 연결 안 오류: ' + ' / '.join(VERR[-3:]))
     dv = getattr(st_, 'dave_protocol_version', 0)
     out.append(f"· 암호화(DAVE): 버전 {dv} · " + ('준비됨' if getattr(st_, 'can_encrypt', False) else ('준비 안 됨 → 소리가 안 들릴 수 있음' if dv else '안 씀')))
     if not opus_ready():
@@ -1337,6 +1347,32 @@ def say_text(v):
 
 
 VSTAT = {}       # 앱 → 음성 숫자 (상태 파일에. 대화 내용 없음)
+VERR = []        # 음성 연결 안에서 난 오류 (종류 · 짧은 내용, 최근 5개)
+
+
+def _guard_voice_ws():
+    """음성 웹소켓이 받은 메시지 하나를 처리하다 오류가 나면 연결 전체가 멈춰서 (하트비트 응답 · 암호화 준비가 안 됨)
+    오류만 기록하고 계속 받게 함"""
+    from discord.gateway import DiscordVoiceWebSocket as W
+    if getattr(W, '_guarded', False):
+        return
+    for name in ('received_message', 'received_binary_message'):
+        orig = getattr(W, name)
+
+        async def safe(self, msg, _o=orig, _n=name):
+            try:
+                return await _o(self, msg)
+            except (asyncio.CancelledError, discord.ConnectionClosed):
+                raise
+            except Exception as e:
+                VERR.append(f"{datetime.now(KST).strftime('%H:%M:%S')} {'이진' if 'binary' in _n else '일반'} {type(e).__name__}: {str(e)[:100]}")
+                del VERR[:-5]
+                log.warning('[음성 연결 안 오류] %s: %s', type(e).__name__, str(e)[:100])
+        setattr(W, name, safe)
+    W._guarded = True
+
+
+_guard_voice_ws()
 
 
 def vstat(c, k, v=1):
