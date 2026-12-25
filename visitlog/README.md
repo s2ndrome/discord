@@ -6,7 +6,7 @@
 
 1. [Vercel 에 새로 만들기](https://vercel.com/new/clone?repository-url=https%3A%2F%2Fgithub.com%2Fs2ndrome%2Fdiscord%2Ftree%2Fmain%2Fvisitlog&project-name=visitlog&repository-name=visitlog&env=ADMIN_PASSWORD,BLOG_URL) → 이 폴더만 내 GitHub 의 새 저장소로 복사됨. 환경 변수 두 개를 넣고 Deploy
    - `ADMIN_PASSWORD`: 관리 페이지 비밀번호 (8자 이상, 다른 데서 안 쓰는 긴 것)
-   - `BLOG_URL`: 블로그 주소, 예) `https://내블로그.tistory.com` (여러 개면 쉼표로)
+   - `BLOG_URL`: 블로그 주소, 예) `https://내블로그.tistory.com` . 여러 개면 쉼표로 `https://a.tistory.com,https://b.tistory.com` (블로그마다 4번의 같은 코드를 넣음)
 2. Vercel 프로젝트 → **Storage** → **Upstash for Redis** 를 만들어 이 프로젝트에 연결
 3. **Deployments** → 맨 위 배포의 ⋯ → **Redeploy** (DB 연결이 적용됨)
 4. 티스토리 관리자 → 꾸미기 → 스킨 편집 → html 편집 → `</body>` 바로 위에 넣고 적용
