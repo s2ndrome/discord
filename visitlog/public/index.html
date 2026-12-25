@@ -1,0 +1,45 @@
+<!doctype html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="robots" content="noindex">
+<title>방문 기록</title>
+<link rel="stylesheet" href="/style.css">
+</head>
+<body>
+<form id="login" hidden>
+  <h1>방문 기록</h1>
+  <input type="text" name="username" value="admin" autocomplete="username" hidden>
+  <label for="pw">비밀번호</label>
+  <input id="pw" type="password" autocomplete="current-password" required>
+  <button class="main">들어가기</button>
+  <p id="loginErr" class="err" role="alert"></p>
+</form>
+
+<main id="app" hidden>
+  <header>
+    <h1>방문 기록</h1>
+    <button id="reload">새로고침</button>
+    <button id="logout">로그아웃</button>
+  </header>
+  <div class="bar">
+    <div class="seg" id="days">
+      <button data-v="1" aria-pressed="true">오늘</button><button data-v="7" aria-pressed="false">7일</button><button data-v="30" aria-pressed="false">30일</button>
+    </div>
+    <div class="seg" id="view">
+      <button data-v="visit" aria-pressed="true">방문별</button><button data-v="ip" aria-pressed="false">IP별</button>
+    </div>
+    <input id="q" type="search" placeholder="IP, 글, 유입 경로 검색" aria-label="검색">
+  </div>
+  <p id="sum"></p>
+  <p id="err" class="err" role="alert"></p>
+  <table><thead id="head"></thead><tbody id="rows"></tbody></table>
+  <p id="empty" hidden>기록이 없어요.</p>
+  <button id="more" hidden>더 보기</button>
+  <footer>30일이 지난 기록은 저절로 지워져요. 지역은 IP로 짐작한 것이라 틀릴 수 있어요.
+    <button id="wipe" class="danger">기록 전부 지우기</button></footer>
+</main>
+<script src="/admin.js"></script>
+</body>
+</html>
