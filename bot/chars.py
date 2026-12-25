@@ -605,10 +605,12 @@ class App:
         return json.loads(self.mod.unseal(text).decode())
 
     # ------------------------------------------------------------ 말하기
-    def speak(self, cid, ms, info, thread, mem_mode, extra_short, scan, dc_name='', dc_models=None, pics=(), nsfw='off', extra_rule='', room='', peek=False, note=''):
+    def speak(self, cid, ms, info, thread, mem_mode, extra_short, scan, dc_name='', dc_models=None, pics=(), nsfw='off', extra_rule='', room='', peek=False, note='', ooc=()):
         """sb_grp_write 그대로 → [('text', 글) | ('photo', jpg)], 사용량"""
         m = self.mod
         cfg, store = self.ctx(cid)
+        if ooc and hasattr(m, 'OOC'):                    # 디스코드 채널 OOC 지시 (앱 카톡의 OOC 뒤에, 겹치면 나중 것 우선)
+            m.OOC[:] = list(m.OOC) + list(ooc)
         if dc_name:                                      # 디스코드에서 쓰는 이름 (앱 설정은 안 바뀜)
             cfg = dict(cfg, ai_name=dc_name)
         cfg = dc_model_cfg(cfg, dc_models)

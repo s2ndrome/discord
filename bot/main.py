@@ -126,6 +126,25 @@ def active(conf):
     return [roster.chars[k] for k in (conf or {}).get('chars') or [] if k in roster.chars]
 
 
+OOC_RXS = [re.compile(r'\*\s*ooc\s*[:：]\s*(.+?)\s*\*', re.I | re.S),
+           re.compile(r'[(\[（]{1,2}\s*ooc\s*[:：)）]?\s*(.+?)\s*[)\]）]{1,2}', re.I | re.S),
+           re.compile(r'^\s*ooc\s*[:：)）]\s*(.+?)\s*$', re.I | re.M)]
+OOC_MAX = 15
+
+
+def split_ooc(text):
+    """사람 말에서 OOC (대화 밖 지시: ooc: … · (ooc: …) · *OOC: …*) 를 떼어 냄 → (남은 말, [지시])"""
+    out = []
+    for rx in OOC_RXS:
+        out += [x.strip() for x in rx.findall(text) if x.strip()]
+        text = rx.sub(' ', text)
+    return re.sub(r'[ \t]{2,}', ' ', text).strip(), out
+
+
+def ooc_of(ch):
+    return [f"({x['by']}) {x['t']}" for x in (store.d.get('ooc') or {}).get(str(ch.id), [])]
+
+
 def entry(msg):
     """디스코드 메시지 → sb_grp_write 가 읽는 모양"""
     if msg.type not in (discord.MessageType.default, discord.MessageType.reply):
@@ -135,6 +154,10 @@ def entry(msg):
         return None                                   # 다른 봇 · 다른 웹훅은 무시
     text, lid = (msg.clean_content or '').strip(), ''
     imgs, call = [], []
+    if not key:                                       # OOC 는 대화에서 빼고 지시로만 (/ooc 보기)
+        text, ooc = split_ooc(text)
+        if not text and not msg.attachments and not msg.stickers:
+            return None
     if not key:                                       # 사람이 쓴 서버 이모지: 그림도 따로 보여 줌
         emo = list(dict.fromkeys(EMOJI_RE.findall(text)))[:2]
         imgs += [{'kind': 'emoji', 'name': n, 'url': f"https://cdn.discordapp.com/emojis/{i}.{'gif' if a else 'png'}"} for a, n, i in emo]
@@ -518,7 +541,7 @@ async def speak(ch, conf, c, peek=False, note=''):
                                                conf.get('mem') or 'summary', extra_short(ch), scan,
                                                (store.d.get('names') or {}).get(c.key, ''), dc_models(c), pics, nsfw,
                                                server_rule(ch, c), '' if (store.d.get('nsfw_char') or {}).get(c.key) == 'off' else room_rule(conf),
-                                               peek, note)
+                                               peek, note, ooc_of(ch))
     except Exception as e:
         warn(f'{c.app.name} 답 못 씀', e)
         return 0
@@ -817,6 +840,17 @@ async def on_message(msg):
     conf = conf_for(msg.channel)
     if not active(conf):
         return
+    rest, ooc = split_ooc(msg.clean_content or '')
+    if ooc:                                          # 대화 밖 지시: 이 채널 캐릭터 모두가 이후 답에 따름
+        lst = store.d.setdefault('ooc', {}).setdefault(str(msg.channel.id), [])
+        name = getattr(msg.author, 'display_name', '') or msg.author.name
+        lst += [{'t': x[:500], 'by': name[:32], 'at': int(time.time())} for x in ooc]
+        del lst[:-OOC_MAX]
+        store.save()
+        with contextlib.suppress(Exception):
+            await msg.add_reaction('\u2705')
+        if not rest and not msg.attachments and not msg.stickers:
+            return                                   # 지시만 있는 메시지면 캐릭터는 답 안 함
     st = CH.setdefault(msg.channel.id, {'task': None, 'running': False, 'dirty': False})
     st['dirty'] = True
     t = st['task']
@@ -1182,6 +1216,32 @@ async def cmd_room_rule(it: discord.Interaction):
 
 
 # ---------------------------------------------------------------- 음성채팅 (들어가 있기만. 듣기 · 말하기는 아직 없음)
+ogrp = app_commands.Group(name='ooc', description='대화 밖 지시 (채팅에 ooc: … 라고 쓰면 저장돼서 캐릭터들이 계속 따름)')
+
+
+@ogrp.command(name='보기', description='이 채널에 저장된 OOC 지시')
+async def cmd_ooc_list(it: discord.Interaction):
+    lst = ooc_of(it.channel) if it.channel else []
+    await it.response.send_message(('이 채널 OOC 지시 (캐릭터 모두가 따름, 겹치면 나중 것 우선):\n' + '\n'.join(f'{i}. {x}' for i, x in enumerate(lst, 1)))[:1900]
+                                   if lst else '이 채널에 저장된 OOC 지시가 없어요. 채팅에 `ooc: 지시` 처럼 쓰면 저장돼요.', ephemeral=True)
+
+
+@ogrp.command(name='지우기', description='이 채널 OOC 지시 지우기 (번호를 비우면 전부)')
+@app_commands.rename(n='번호')
+async def cmd_ooc_clear(it: discord.Interaction, n: int = 0):
+    lst = (store.d.get('ooc') or {}).get(str(it.channel_id), [])
+    if n:
+        if not 1 <= n <= len(lst):
+            return await it.response.send_message('그 번호가 없어요. /ooc 보기 로 번호를 확인해 주세요.', ephemeral=True)
+        lst.pop(n - 1)
+        msg_ = f'{n}번 지시를 지웠어요.'
+    else:
+        (store.d.get('ooc') or {}).pop(str(it.channel_id), None)
+        msg_ = '이 채널 OOC 지시를 전부 지웠어요.'
+    store.save()
+    await it.response.send_message(msg_, ephemeral=True)
+
+
 vgrp = app_commands.Group(name='음성', description='캐릭터가 음성채팅에 들어가기 · 나가기')
 
 
@@ -1596,6 +1656,7 @@ async def cmd_voice(it: discord.Interaction, key: str, voice: str = ''):
 
 
 tree.add_command(vgrp)
+tree.add_command(ogrp)
 
 
 @tree.command(name='사용량', description='오늘 AI 호출 횟수 (초기화: 오늘 횟수를 0으로)')
