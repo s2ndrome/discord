@@ -550,6 +550,13 @@ async def speak(ch, conf, c, peek=False, note=''):
         why = sorted({str(x.get('fail'))[:80] for x in use if isinstance(x, dict) and x.get('fail')})
         log.warning('[%s 답 없음] 실패 %s', c.app.name, ', '.join(why) or '이유 모름 (빈 답이거나 키 · 권한 문제)')
         LAST_FAIL[c.app.name] = (datetime.now(KST).strftime('%m-%d %H:%M'), ', '.join(why) or '이유 모름 (빈 답)')
+    for name, delta in [v for k, v in out if k == 'aff']:      # 무례하게 군 사람 호감도 깎기 (짝 없는 캐릭터만)
+        d = next((x for x in reversed(thread) if not x['bot'] and (x['name'] == name or name in x['name'] or x['name'] in name)), None)
+        if d and aff_on(c):
+            aff_add(c, d['uid'], d['name'], delta)
+            RUDE.setdefault(c.key, set()).add(d['uid'])
+            log.info('[호감도] %s %d', c.key, delta)
+    out = [x for x in out if x[0] != 'aff']
     n = 0
     for i, (kind, v) in enumerate(out):
         if i:
@@ -603,7 +610,10 @@ async def round_(ch, st):
             nt.append('방금 디스코드에서 카톡을 보내 달라는 말을 들었어. 카톡은 따로 바로 보낼 거니까 여기선 짧게 반응만 해 (예: 보낼게, 보냈어 같은 식으로 캐릭터 말투대로).')
         sent_n = await speak(ch, conf, c, peek=c in see, note='\n'.join(nt))
         if sent_n and aff_on(c):                     # 호감도: 이 캐릭터한테 말을 건 사람 +2, 같이 얘기한 사람 +1
+            rude = RUDE.pop(c.key, set())
             for d in tail_m:
+                if d['uid'] in rude:
+                    continue
                 aff_gain(c, d['uid'], d['name'], 2 if (c.key in (d.get('call') or []) or c.called(d['text'], dname(c))) else 1)
         if c in kt_send:
             asyncio.create_task(kakao_send(ch, c, tail))
@@ -631,6 +641,7 @@ async def round_(ch, st):
 
 # ---------------------------------------------------------------- 호감도 (짝 없는 캐릭터만, 디스코드 사람마다)
 AFF_DAY_MAX, AFF_MAX = 20, 100
+RUDE = {}            # 캐릭터 → 이번 차례에 무례해서 깎인 사람 (그 차례엔 +1 · +2 안 줌)
 AFF_LV = [(0, '처음 봄', '아직 낯설어. 조심스럽고 예의 있게, 거리를 두고 대해.'),
           (10, '아는 사이', '얼굴은 아는 사이. 가볍게 말은 하지만 아직 깊은 얘기는 안 해.'),
           (30, '친구', '편한 친구. 농담도 하고 반갑게 대해.'),
@@ -668,6 +679,15 @@ def aff_gain(c, uid, name, pts):
     x['name'] = str(name or '')[:32]
     if add:
         store.save()
+
+
+def aff_add(c, uid, name, delta):
+    """호감도 깎기 (무례): 하루 한도와 상관없이, 0 아래로는 안 감"""
+    x = store.d.setdefault('aff', {}).setdefault(c.key, {}).setdefault(str(uid), {'p': 0, 'day': '', 'got': 0})
+    x['p'] = max(0, min(AFF_MAX, x['p'] + delta))
+    x['name'] = str(name or '')[:32]
+    x['minus'] = x.get('minus', 0) - delta
+    store.save()
 
 
 def aff_lv(p):
@@ -1355,7 +1375,7 @@ async def cmd_aff(it: discord.Interaction, who: discord.Member = None):
     msg_ = (f'**{u.display_name}** 호감도\n' + '\n'.join(lines)) if lines else '호감도를 쌓을 수 있는 캐릭터가 없어요 (짝 없는 캐릭터만 쌓여요).'
     if paired:
         msg_ += '\n(짝이 있어서 안 쌓임: ' + ', '.join(paired) + ')'
-    msg_ += '\n캐릭터한테 말을 걸면 +2, 같이 얘기하면 +1 (하루 캐릭터마다 20까지)'
+    msg_ += '\n캐릭터한테 말을 걸면 +2, 같이 얘기하면 +1 (하루 캐릭터마다 20까지) · 무례하게 굴면 캐릭터가 판단해서 -1~-10'
     await it.response.send_message(msg_[:1900], ephemeral=True)
 
 

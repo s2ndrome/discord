@@ -53,6 +53,7 @@ HUMAN_HOW = '디스코드 서버에 같이 있는 사람이야. {user}와는 다
 HUMAN_OF_HOW = ('{of}의 주인이야 ({of}이(가) 이 사람을 부르는 이름: {of_user}). {user}와는 다른 사람이야. '
                 '너와는 따로 정해진 관계가 없으니 처음 알게 된 사이처럼, 캐릭터 성격대로 대해.')
 CHAR_OTHER_HOW = '디스코드에 같이 있는 {owner}의 캐릭터야 ({app} 쪽). {user}의 캐릭터가 아니야. 따로 정해진 관계가 없으니 처음 알게 된 사이처럼, 캐릭터 성격대로 대해.'
+AFF_MARK = re.compile(r'\[\s*호감도\s*-\s*(\d{1,2})\s*[:：]?\s*([^\]\n]{1,40})\]')
 DSTK = re.compile(r'\[\s*서버스티커\s*=\s*([^\]]{1,40}?)\s*\]')
 PIC_NOTE = ("\n\n# 첨부한 그림\n대화 속 '(… N번 · 첨부)' 표시가 붙은 것들을 순서대로 1번부터 {n}장 첨부했어. "
             "'사진 N번' 은 사람이 디스코드에 올린 실제 사진이야. '스티커 · 이모지 = 그림 N번' 은 디스코드 스티커 · 이모지 그림이야 (실제 사진 아님, 기분 · 반응 표현). "
@@ -654,7 +655,10 @@ class App:
             if extra_rule.strip():                       # 서버 이모지 · 스티커 쓰는 법
                 prompt += '\n\n# 디스코드에서 쓰는 것 (글씨 꾸미기 · 서버 이모지 · 스티커)' + extra_rule
             if aff:                                      # 호감도 (짝 없는 캐릭터만)
-                prompt += '\n\n# 호감도 (네가 이 사람들에게 느끼는 마음. 숫자는 말하지 말고 태도로만)\n' + aff
+                prompt += ('\n\n# 호감도 (네가 이 사람들에게 느끼는 마음. 숫자는 말하지 말고 태도로만)\n' + aff +
+                           '\n- 방금 누가 너한테 무례하게 굴었으면 (욕 · 비하 · 무시 · 조롱 · 막말 · 괴롭힘. 친한 사이의 가벼운 장난은 빼고) '
+                           '보내는 메시지와 따로 마지막 줄에 [호감도-N 그 사람 이름] 을 써 (예: [호감도-3 민수]) (N 은 1~10, 심할수록 크게). 그 줄은 사람들에게 안 보여. '
+                           '무례한 사람이 없으면 쓰지 마. 반응은 캐릭터답게 (서운해하거나, 정색하거나, 차갑게).')
             if note:                                     # 이번 차례에만 알려 줄 상황 (카톡 봐 · 카톡으로 부탁받음 등)
                 prompt += '\n\n# 지금 상황\n' + note
             if room:                                     # /수위지침: 캐릭터 설정과 같은 시스템 지침 자리에 (더 잘 따름)
@@ -674,6 +678,11 @@ class App:
             m.gemini, m.sfw, m.sfw_sp, m.GRP_RULE = gem, sfw0, sfw_sp0, self.grp_rule
         out, pic_left = [], 1
         for x in msgs:
+            for am in AFF_MARK.finditer(x):              # 호감도 깎기 표시 → 보내지 않고 따로
+                out.append(('aff', (am.group(2).strip()[:32], -min(10, max(1, int(am.group(1)))))))
+            x = AFF_MARK.sub('', x)
+            if not x.strip():
+                continue
             dm_ = DSTK.fullmatch(x.strip())
             if dm_:                                      # 서버 스티커 (한 차례 1개)
                 if not any(k == 'dsticker' for k, _ in out):
@@ -846,9 +855,9 @@ class DcApp(App):
     def user_rows(self, cid, after):
         return [], after
 
-    def speak(self, cid, ms, info, thread, mem_mode, *a, **k):
-        k['peek'] = False
-        return super().speak(cid, ms, info, thread, 'none', *a, **k)
+    def speak(self, cid, ms, info, thread, mem_mode, extra_short, scan, dc_name='', dc_models=None, pics=(), nsfw='off', extra_rule='',
+              room='', peek=False, note='', ooc=(), aff=''):
+        return super().speak(cid, ms, info, thread, 'none', extra_short, scan, dc_name, dc_models, pics, nsfw, extra_rule, room, False, note, ooc, aff)
 
 
 class Roster:
