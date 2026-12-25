@@ -5,7 +5,7 @@
 - Vertex 는 VM 서비스 계정 토큰으로 (VERTEX_JSON 필요 없음)
 - 로그에는 오류 종류 · 개수만
 """
-import base64
+import base64, contextlib
 import hashlib
 import importlib.util
 import io
@@ -33,7 +33,14 @@ LOCK = threading.RLock()            # ai.py 는 전역 변수를 쓰므로 한 �
 APPS = {
     't': {'secret': 'vault-key-t', 'token': 'APP_TOKEN_T', 'label': 't'},
     'cotalk': {'secret': 'vault-key-cotalk', 'token': 'APP_TOKEN_COTALK', 'label': 'cotalk'},
+    # 연동 사이트(zzun.world/discord)에서 만든 디코 전용 캐릭터: t 앱의 코드 · 열쇠 · AI 계정을 같이 씀
+    'dc': {'secret': 'vault-key-t', 'token': 'APP_TOKEN_T', 'label': '디코', 'base': 't'},
 }
+DC_DIR = 'data/discord/chars'          # t 앱 안: 사이트 캐릭터 하나 = <id>.json (잠금)
+
+
+def base_app(app):
+    return APPS.get(app, {}).get('base', app)
 # 앱은 이제 talk 서버(Cloud Run)에서 돎: 코드는 s2ndrome/talk 저장소(비공개)의 <앱>/.github/scripts, 대화 파일은 talk 서버 파일 API
 TALK_REPO = os.environ.get('TALK_REPO') or 'https://github.com/s2ndrome/talk'
 TALK_API = (os.environ.get('TALK_API') or 'https://talk-638521697509.asia-northeast3.run.app').rstrip('/')
@@ -165,7 +172,7 @@ def talk_req(app, path, etag=None, method='GET', body=None):
         data = json.dumps(body).encode()
         hd['Content-Type'] = 'application/json'
         hd['Accept'] = 'application/vnd.github+json'
-    req = urllib.request.Request(f'{TALK_API}/repos/{TALK_OWNER}/{app}/{path}', headers=hd, method=method, data=data)
+    req = urllib.request.Request(f'{TALK_API}/repos/{TALK_OWNER}/{base_app(app)}/{path}', headers=hd, method=method, data=data)
     try:
         with urllib.request.urlopen(req, timeout=60) as r:
             return r.status, r.read(), r.headers.get('ETag')
@@ -275,6 +282,7 @@ JSON_TOK = {}       # 앱 → (프로젝트, 토큰, 만료)
 
 def app_creds(app):
     """앱마다 따로 쓸 구글 AI 키 (Secret Manager: gemini-key-<앱> · vertex-json-<앱>). 10분마다 다시 읽음. 값은 메모리에만"""
+    app = base_app(app)
     t, v = APP_CREDS.get(app, (0, None))
     if v is not None and time.time() - t < 600:
         return v
@@ -471,7 +479,8 @@ class Char:
 class App:
     def __init__(self, name, state_dir):
         self.name = name
-        self.root = os.path.join(state_dir, 'apps', name)
+        self.root = os.path.join(state_dir, 'apps', base_app(name))
+        self.code_root = self.root
         self.key = None
         self.mod = None
 
@@ -487,7 +496,7 @@ class App:
 
     def load(self):
         self.ensure_key()
-        f = os.path.join(self.root, '.github', 'scripts', 'ai.py')
+        f = os.path.join(self.code_root, '.github', 'scripts', 'ai.py')
         spec = importlib.util.spec_from_file_location(f'ai_{self.name}_{int(time.time() * 1000)}', f)
         m = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(m)
@@ -605,7 +614,7 @@ class App:
         return json.loads(self.mod.unseal(text).decode())
 
     # ------------------------------------------------------------ 말하기
-    def speak(self, cid, ms, info, thread, mem_mode, extra_short, scan, dc_name='', dc_models=None, pics=(), nsfw='off', extra_rule='', room='', peek=False, note='', ooc=()):
+    def speak(self, cid, ms, info, thread, mem_mode, extra_short, scan, dc_name='', dc_models=None, pics=(), nsfw='off', extra_rule='', room='', peek=False, note='', ooc=(), aff=''):
         """sb_grp_write 그대로 → [('text', 글) | ('photo', jpg)], 사용량"""
         m = self.mod
         cfg, store = self.ctx(cid)
@@ -644,6 +653,8 @@ class App:
                 prompt += MEDIA_NOTE.format(n=len(med))
             if extra_rule.strip():                       # 서버 이모지 · 스티커 쓰는 법
                 prompt += '\n\n# 디스코드에서 쓰는 것 (글씨 꾸미기 · 서버 이모지 · 스티커)' + extra_rule
+            if aff:                                      # 호감도 (짝 없는 캐릭터만)
+                prompt += '\n\n# 호감도 (네가 이 사람들에게 느끼는 마음. 숫자는 말하지 말고 태도로만)\n' + aff
             if note:                                     # 이번 차례에만 알려 줄 상황 (카톡 봐 · 카톡으로 부탁받음 등)
                 prompt += '\n\n# 지금 상황\n' + note
             if room:                                     # /수위지침: 캐릭터 설정과 같은 시스템 지침 자리에 (더 잘 따름)
@@ -753,12 +764,99 @@ class App:
         return m.sfw(text.strip()), use
 
 
+class DcApp(App):
+    """연동 사이트에서 만든 디코 전용 캐릭터들. t 앱 코드로 말하지만 설정은 사이트 것, 앱 기억 · 카톡은 없음"""
+
+    def __init__(self, state_dir):
+        super().__init__('dc', state_dir)
+        self.defs = {}
+
+    def sync(self):
+        """사이트 캐릭터 파일 목록 → 바뀐 것만 받기 → self.defs"""
+        st, b, _ = talk_req('dc', 'contents/' + DC_DIR)
+        if st == 404:
+            names = []
+        elif st != 200:
+            raise RuntimeError(f'dc-list-{st}')
+        else:
+            names = [x['name'] for x in json.loads(b) if x.get('type') == 'file' and re.fullmatch(r'd[0-9a-f]{6,16}\.json', x.get('name', ''))]
+        sync_files('dc', self.root, [f'{DC_DIR}/{n}' for n in names])
+        d = os.path.join(self.root, DC_DIR)
+        for n in (os.listdir(d) if os.path.isdir(d) else []):      # 사이트에서 지운 것
+            if n.endswith('.json') and n not in names:
+                with contextlib.suppress(OSError):
+                    os.remove(os.path.join(d, n))
+
+    def load(self):
+        super().load()
+        defs = {}
+        d = os.path.join(self.root, DC_DIR)
+        for n in sorted(os.listdir(d) if os.path.isdir(d) else []):
+            if not n.endswith('.json'):
+                continue
+            try:
+                x = self.mod.load(f'{DC_DIR}/{n}', None)
+                if isinstance(x, dict) and str(x.get('name') or '').strip() and not x.get('off'):
+                    defs[n[:-5]] = x
+            except Exception as e:
+                log.warning('[사이트 캐릭터 못 읽음] %s', type(e).__name__)
+        self.defs = defs
+
+    def ids(self):
+        return list(self.defs)
+
+    def ctx(self, cid):
+        m, dd = self.mod, self.defs.get(cid) or {}
+        base, store = super().ctx('main')
+        if hasattr(m, 'OOC'):
+            m.OOC[:] = []                                # t 앱 카톡의 OOC 는 안 씀
+        p = dict(base.get('prompt') or {})
+        for k in ('character', 'scenario', 'user', 'style', 'examples', 'rules'):
+            p[k] = str(dd.get(k) or '').strip()
+        if dd.get('main'):
+            p['main'] = str(dd['main']).strip()
+        cfg = dict(base, ai_name=str(dd.get('name') or '캐릭터').strip()[:40], ai_real_name=str(dd.get('real') or '').strip()[:40],
+                   prompt=p, lorebook=[], ai_photo='', call_voice=str(dd.get('voice') or 'Charon'), _dc=dd)
+        for k in [k for k in cfg if k.startswith('world')]:
+            cfg.pop(k, None)
+        if dd.get('models'):
+            cfg['models'] = {'light': [x for x in dd['models'] if isinstance(x, str)][:3], 'main': []}
+        st = dict(store, chat=[], view=[], memory={'summary': '', 'upto': ''}, short=[])
+        st.pop('feed_prof', None)
+        return cfg, st
+
+    def handle_of(self, cid, store):
+        return ''
+
+    def avatar_of(self, cfg):
+        a = str((cfg.get('_dc') or {}).get('avatar') or '')
+        if not a.startswith('data:image/'):
+            return b''
+        try:
+            from PIL import Image
+            im = Image.open(io.BytesIO(base64.b64decode(a.split(',', 1)[1]))).convert('RGBA')
+            im.thumbnail((256, 256))
+            b = io.BytesIO()
+            im.save(b, 'PNG', optimize=True)
+            return b.getvalue()
+        except Exception as e:
+            log.warning('[사이트 캐릭터 프사 못 읽음] %s', type(e).__name__)
+            return b''
+
+    def user_rows(self, cid, after):
+        return [], after
+
+    def speak(self, cid, ms, info, thread, mem_mode, *a, **k):
+        k['peek'] = False
+        return super().speak(cid, ms, info, thread, 'none', *a, **k)
+
+
 class Roster:
     """모든 앱 · 캐릭터. 5분마다 앱 저장소를 새로 받고 다시 불러옴"""
 
     def __init__(self, state_dir):
         self.state_dir = state_dir
-        self.apps = {n: App(n, state_dir) for n in APPS}
+        self.apps = {n: (DcApp(state_dir) if n == 'dc' else App(n, state_dir)) for n in APPS}
         self.chars = {}
         self.only = {
             't': [x.strip() for x in (os.environ.get('T_ONLY') or '').split(',') if x.strip()],
@@ -775,6 +873,13 @@ class Roster:
         """앱 저장소 새로 받기 → 모듈 다시 불러오기 → 캐릭터 목록 (실패한 앱은 예전 것 유지)"""
         code = sync_code(self.state_dir)
         for n, a in self.apps.items():
+            if isinstance(a, DcApp):
+                try:
+                    a.sync()
+                    SYNC_NOTE.pop(n, None)
+                except Exception as e:
+                    SYNC_NOTE[n] = f'사이트 캐릭터 목록을 못 받음 ({str(e) if isinstance(e, RuntimeError) else type(e).__name__})'
+                continue
             sync_app(n, a.root, code)
         with LOCK:
             chars = {}

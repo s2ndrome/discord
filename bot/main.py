@@ -541,7 +541,7 @@ async def speak(ch, conf, c, peek=False, note=''):
                                                conf.get('mem') or 'summary', extra_short(ch), scan,
                                                (store.d.get('names') or {}).get(c.key, ''), dc_models(c), pics, nsfw,
                                                server_rule(ch, c), '' if (store.d.get('nsfw_char') or {}).get(c.key) == 'off' else room_rule(conf),
-                                               peek, note, ooc_of(ch))
+                                               peek, note, ooc_of(ch), aff_text(c, thread))
     except Exception as e:
         warn(f'{c.app.name} 답 못 씀', e)
         return 0
@@ -572,17 +572,18 @@ async def round_(ch, st):
     if not chars:
         return
     thread = await get_thread(ch)
-    tail, calls = [], set()
+    tail, calls, tail_m = [], set(), []
     for d in reversed(thread):                       # 마지막 캐릭터 말 뒤로 사람이 한 말
         if d['bot']:
             break
         tail.append(d['text'])
         calls.update(d.get('call') or [])
+        tail_m.append(d)
     if not tail:
         return
     txt = ' '.join(tail)
     called = [c for c in chars if c.key in calls or c.called(txt, dname(c))]
-    who_ = [c for c in called] or (chars if len(chars) == 1 else [])      # "카톡 봐 / 보내" 를 들을 캐릭터
+    who_ = [c for c in (called or (chars if len(chars) == 1 else [])) if c.app.name != 'dc']      # "카톡 봐 / 보내" 를 들을 캐릭터 (사이트 캐릭터는 카톡 없음)
     see = who_ if KT_SEE.search(txt) else []
     kt_send = who_ if KT_SEND.search(txt) else []
     for c in see:                                    # 앱 카톡 최신으로 받기 (그 캐릭터 카톡 파일만)
@@ -600,7 +601,10 @@ async def round_(ch, st):
             nt.append('방금 디스코드에서 카톡(앱)을 확인해 보라는 말을 듣고 휴대폰으로 카톡을 열어 봤어. 위 기억의 "앱 카톡에서 최근 나눈 대화" 가 방금 본 카톡이야. 본 내용에 맞게 반응해 (없는 내용은 지어내지 말고).')
         if c in kt_send:
             nt.append('방금 디스코드에서 카톡을 보내 달라는 말을 들었어. 카톡은 따로 바로 보낼 거니까 여기선 짧게 반응만 해 (예: 보낼게, 보냈어 같은 식으로 캐릭터 말투대로).')
-        await speak(ch, conf, c, peek=c in see, note='\n'.join(nt))
+        sent_n = await speak(ch, conf, c, peek=c in see, note='\n'.join(nt))
+        if sent_n and aff_on(c):                     # 호감도: 이 캐릭터한테 말을 건 사람 +2, 같이 얘기한 사람 +1
+            for d in tail_m:
+                aff_gain(c, d['uid'], d['name'], 2 if (c.key in (d.get('call') or []) or c.called(d['text'], dname(c))) else 1)
         if c in kt_send:
             asyncio.create_task(kakao_send(ch, c, tail))
     bot_max = int(getattr(chars[0].app.mod, 'GRP_BOT_MAX', 8) or 8)
@@ -623,6 +627,65 @@ async def round_(ch, st):
         await speak(ch, conf, random.choices(pool, [talk(c) + 0.05 for c in pool])[0])
     await keep_recent(ch, chars)
     await summarize(ch, chars)
+
+
+# ---------------------------------------------------------------- 호감도 (짝 없는 캐릭터만, 디스코드 사람마다)
+AFF_DAY_MAX, AFF_MAX = 20, 100
+AFF_LV = [(0, '처음 봄', '아직 낯설어. 조심스럽고 예의 있게, 거리를 두고 대해.'),
+          (10, '아는 사이', '얼굴은 아는 사이. 가볍게 말은 하지만 아직 깊은 얘기는 안 해.'),
+          (30, '친구', '편한 친구. 농담도 하고 반갑게 대해.'),
+          (50, '친한 친구', '많이 친해. 먼저 말 걸고 챙겨 주고, 속얘기도 조금 해.'),
+          (70, '설렘', '은근히 신경 쓰이고 설레. 티 안 내려 하지만 자꾸 챙기고 다른 사람과 다르게 대해.'),
+          (90, '좋아함', '좋아하는 마음이 커. 숨기기 어려울 만큼 다정하고 특별하게 대해.')]
+
+
+def partner_of(c):
+    """이 캐릭터의 짝 (있으면 호감도 안 쌓임). /캐릭터 짝 으로 정한 것 → 사이트 설정 → 앱 캐릭터는 기본으로 주인이 짝"""
+    ov = (store.d.get('partner') or {}).get(c.key)
+    if ov is not None:
+        return ov
+    if c.app.name == 'dc':
+        return str((getattr(c.app, 'defs', {}).get(c.cid) or {}).get('partner') or '').strip()
+    return '주인'
+
+
+def aff_on(c):
+    return not partner_of(c)
+
+
+def aff_get(c, uid):
+    return (store.d.get('aff') or {}).get(c.key, {}).get(str(uid)) or {'p': 0, 'day': '', 'got': 0}
+
+
+def aff_gain(c, uid, name, pts):
+    d = store.d.setdefault('aff', {}).setdefault(c.key, {})
+    x = d.setdefault(str(uid), {'p': 0, 'day': '', 'got': 0})
+    if x['day'] != today():
+        x['day'], x['got'] = today(), 0
+    add = max(0, min(pts, AFF_DAY_MAX - x['got'], AFF_MAX - x['p']))
+    x['p'] += add
+    x['got'] += add
+    x['name'] = str(name or '')[:32]
+    if add:
+        store.save()
+
+
+def aff_lv(p):
+    return [x for x in AFF_LV if p >= x[0]][-1]
+
+
+def aff_text(c, thread):
+    """지금 대화에 있는 사람들 → 호감도 태도 (프롬프트용)"""
+    if not aff_on(c):
+        return ''
+    seen, out = set(), []
+    for d in reversed(thread):
+        if d['bot'] or d['uid'] in seen:
+            continue
+        seen.add(d['uid'])
+        _, lab, how = aff_lv(aff_get(c, d['uid'])['p'])
+        out.append(f"- {d['name']}: {lab}. {how}")
+    return '\n'.join(out[:8])
 
 
 KT_SEE = re.compile(r'(카톡|카카오톡|톡방)\s*(?:을|를|좀|한\s*번|다시|방금|지금)*\s*(?:봐|봤|확인|체크|읽)')
@@ -655,6 +718,8 @@ def talk_export_once():
     n = 0
     for key in set(store.d['export']) | set(store.d.get('recent') or {}):
         c = roster.chars.get(key)
+        if c and c.app.name == 'dc':                     # 사이트 캐릭터는 카톡 앱이 없음
+            continue
         items, recent = store.d['export'].get(key) or [], recent_for(key)
         h = hashlib.sha1(json.dumps([items, recent], ensure_ascii=False).encode()).hexdigest()
         if not c or not (items or recent) or sent.get(key) == h:
@@ -680,6 +745,38 @@ async def talk_export_loop():
             await asyncio.to_thread(talk_export_once)
         except Exception as e:
             warn('디스코드 기억을 talk 서버에 못 넣음', e)
+        try:
+            await asyncio.to_thread(dc_status_once)
+        except Exception as e:
+            warn('사이트 캐릭터 상태 못 올림', e)
+
+
+def dc_status_once():
+    """연동 사이트에 보여 줄 것: 사이트 캐릭터마다 전용 봇이 붙었는지 · 쓰는 채널 수 (대화 내용 없음) → t 앱 data/discord/bots.json"""
+    a = roster.apps.get('dc')
+    if not a or not a.mod:
+        return
+    chans = {}
+    for cid_, conf in (store.d.get('channels') or {}).items():
+        for k in (conf or {}).get('chars') or []:
+            chans[k] = chans.get(k, 0) + 1
+    out = {}
+    for cid in getattr(a, 'defs', {}):
+        key = f'dc:{cid}'
+        cb = CHAR_BOTS.get(key)
+        own = bool(cb and cb is not client and cb.is_ready())
+        out[cid] = {'bot': own, 'bot_name': str(cb.user) if own and cb.user else '', 'channels': chans.get(key, 0),
+                    'secret': f'discord-token-dc-{cid}', 'invite': f'https://discord.com/oauth2/authorize?client_id={cb.user.id}&scope=bot&permissions=70632560'
+                    if own and cb.user else ''}
+    out = {'chars': out, 'bot_sa': f'talk-discord-bot@{secrets_src.project()}.iam.gserviceaccount.com', 'project': secrets_src.project()}
+    h = hashlib.sha1(json.dumps(out, sort_keys=True).encode()).hexdigest()
+    if store.d.get('dc_status_sent') == h:
+        return
+    with LOCK:
+        body = a.seal(dict(out, at=datetime.now(KST).isoformat(timespec='seconds')))
+    if talk_put('dc', 'data/discord/bots.json', body):
+        store.d['dc_status_sent'] = h
+        store.save()
 
 
 async def app_watch_loop():
@@ -688,6 +785,8 @@ async def app_watch_loop():
     while True:
         await asyncio.sleep(40)
         for a in list(roster.apps.values()):
+            if a.name == 'dc':
+                continue
             cs = [x for x in roster.chars.values() if x.app is a]
             try:                                         # 캐릭터 카톡 파일만 (바뀐 것만, 보통 0개)
                 if not cs or not await asyncio.to_thread(sync_files, a.name, a.root, [chat_path(x) for x in cs]):
@@ -1086,6 +1185,25 @@ async def cmd_char_nsfw(it: discord.Interaction, key: str, mode: app_commands.Ch
                                    if mode.value else '채널 /수위 설정을 따름'), ephemeral=True)
 
 
+@grp.command(name='짝', description='이 캐릭터의 짝 (짝이 있으면 호감도가 안 쌓임. "없음" 이면 쌓임, 비우면 기본값)')
+@app_commands.rename(key='캐릭터', who='짝')
+@app_commands.autocomplete(key=ac_all)
+async def cmd_partner(it: discord.Interaction, key: str, who: str = ''):
+    if not is_owner(it):
+        return await deny(it)
+    if key not in roster.chars:
+        return await it.response.send_message('그런 캐릭터가 없어요. 목록에서 골라 주세요.', ephemeral=True)
+    p_ = store.d.setdefault('partner', {})
+    who = who.strip()
+    if not who:
+        p_.pop(key, None)
+    else:
+        p_[key] = '' if who in ('없음', 'x', '-', '없어') else who[:40]
+    store.save()
+    c = roster.chars[key]
+    await it.response.send_message(f'{dname(c)} 짝: ' + (f'{partner_of(c)} (호감도 안 쌓임)' if partner_of(c) else '없음 (호감도 쌓임)'), ephemeral=True)
+
+
 @grp.command(name='대표봇', description='이 봇(명령 받는 봇)이 직접 이 캐릭터로 말하기 (프사 · 별명도 그 캐릭터로. 비우면 끔)')
 @app_commands.rename(key='캐릭터')
 @app_commands.autocomplete(key=ac_all)
@@ -1216,6 +1334,60 @@ async def cmd_room_rule(it: discord.Interaction):
 
 
 # ---------------------------------------------------------------- 음성채팅 (들어가 있기만. 듣기 · 말하기는 아직 없음)
+agrp = app_commands.Group(name='호감도', description='짝 없는 캐릭터와 나의 호감도')
+
+
+def aff_bar(p):
+    return '■' * (p // 10) + '□' * (10 - p // 10)
+
+
+@agrp.command(name='보기', description='캐릭터들이 나(또는 고른 사람)를 얼마나 좋아하는지')
+@app_commands.rename(who='사람')
+async def cmd_aff(it: discord.Interaction, who: discord.Member = None):
+    u = who or it.user
+    lines = []
+    for c in roster.chars.values():
+        if not aff_on(c):
+            continue
+        p = aff_get(c, u.id)['p']
+        lines.append(f'· {dname(c)}: {aff_bar(p)} {p}/100 · {aff_lv(p)[1]}')
+    paired = [dname(c) for c in roster.chars.values() if not aff_on(c)]
+    msg_ = (f'**{u.display_name}** 호감도\n' + '\n'.join(lines)) if lines else '호감도를 쌓을 수 있는 캐릭터가 없어요 (짝 없는 캐릭터만 쌓여요).'
+    if paired:
+        msg_ += '\n(짝이 있어서 안 쌓임: ' + ', '.join(paired) + ')'
+    msg_ += '\n캐릭터한테 말을 걸면 +2, 같이 얘기하면 +1 (하루 캐릭터마다 20까지)'
+    await it.response.send_message(msg_[:1900], ephemeral=True)
+
+
+@agrp.command(name='순위', description='이 캐릭터가 좋아하는 사람 순위')
+@app_commands.rename(key='캐릭터')
+@app_commands.autocomplete(key=ac_all)
+async def cmd_aff_rank(it: discord.Interaction, key: str):
+    c = roster.chars.get(key)
+    if not c:
+        return await it.response.send_message('그런 캐릭터가 없어요.', ephemeral=True)
+    if not aff_on(c):
+        return await it.response.send_message(f'{dname(c)} 은(는) 짝({partner_of(c)})이 있어서 호감도가 안 쌓여요.', ephemeral=True)
+    rows = sorted(((v['p'], v.get('name') or '?') for v in (store.d.get('aff') or {}).get(key, {}).values() if v['p']), reverse=True)[:10]
+    await it.response.send_message((f'**{dname(c)}** 호감도 순위\n' + '\n'.join(f'{i}. {n} {aff_bar(p)} {p} · {aff_lv(p)[1]}' for i, (p, n) in enumerate(rows, 1)))
+                                   if rows else f'아직 {dname(c)} 호감도를 쌓은 사람이 없어요.', ephemeral=True)
+
+
+@agrp.command(name='초기화', description='호감도 지우기 (봇 주인만, 사람을 비우면 이 캐릭터 전부)')
+@app_commands.rename(key='캐릭터', who='사람')
+@app_commands.autocomplete(key=ac_all)
+async def cmd_aff_reset(it: discord.Interaction, key: str, who: discord.Member = None):
+    if not is_owner(it):
+        return await deny(it)
+    a = store.d.setdefault('aff', {})
+    if who:
+        a.get(key, {}).pop(str(who.id), None)
+    else:
+        a.pop(key, None)
+    store.save()
+    await it.response.send_message('지웠어요.', ephemeral=True)
+
+
 ogrp = app_commands.Group(name='ooc', description='대화 밖 지시 (채팅에 ooc: … 라고 쓰면 저장돼서 캐릭터들이 계속 따름)')
 
 
@@ -1657,6 +1829,7 @@ async def cmd_voice(it: discord.Interaction, key: str, voice: str = ''):
 
 tree.add_command(vgrp)
 tree.add_command(ogrp)
+tree.add_command(agrp)
 
 
 @tree.command(name='사용량', description='오늘 AI 호출 횟수 (초기화: 오늘 횟수를 0으로)')
@@ -1716,6 +1889,8 @@ def export_once(token):
     n = 0
     for key in set(store.d['export']) | set(store.d.get('recent') or {}):
         c = roster.chars.get(key)
+        if c and c.app.name == 'dc':                     # 사이트 캐릭터는 카톡 앱이 없음
+            continue
         items, recent = store.d['export'].get(key) or [], recent_for(key)
         h = hashlib.sha1(json.dumps([items, recent], ensure_ascii=False).encode()).hexdigest()
         if not c or not (items or recent) or sent.get(key) == h:
@@ -1866,10 +2041,10 @@ def use_main_bot():
 
 
 async def start_char_bots():
-    """아직 전용 봇이 없는 캐릭터의 토큰을 찾아서 켬 (같은 캐릭터는 한 시간에 한 번만 찾아봄)"""
+    """아직 전용 봇이 없는 캐릭터의 토큰을 찾아서 켬 (같은 캐릭터는 10분에 한 번만 찾아봄)"""
     now = asyncio.get_running_loop().time()
     for key, c in list(roster.chars.items()):
-        if (key in CHAR_BOTS and CHAR_BOTS[key] is not client) or now - BOT_TRIED.get(key, -1e9) < 3600:
+        if (key in CHAR_BOTS and CHAR_BOTS[key] is not client) or now - BOT_TRIED.get(key, -1e9) < 600:
             continue
         BOT_TRIED[key] = now
         tok = await asyncio.to_thread(bot_token, c)
