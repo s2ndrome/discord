@@ -898,6 +898,7 @@ def dc_status_once():
         cb = CHAR_BOTS.get(key)
         own = bool(cb and cb is not client and cb.is_ready())
         out[cid] = {'bot': own, 'bot_name': str(cb.user) if own and cb.user else '', 'channels': chans.get(key, 0),
+                    'guilds': len(cb.guilds) if own else 0, 'bot_id': str(cb.user.id) if own and cb.user else '',
                     'secret': f'discord-token-dc-{cid}', 'invite': f'https://discord.com/oauth2/authorize?client_id={cb.user.id}&scope=bot&permissions=70632560'
                     if own and cb.user else ''}
     out = {'chars': out, 'bot_sa': f'talk-discord-bot@{secrets_src.project()}.iam.gserviceaccount.com', 'project': secrets_src.project()}
