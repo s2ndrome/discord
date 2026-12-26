@@ -641,6 +641,11 @@ async def speak(ch, conf, c, peek=False, note=''):
                                                peek, note, ooc_of(ch), aff_text(c, thread))
     except Exception as e:
         warn(f'{c.app.name} 답 못 씀', e)
+        tb = e.__traceback__
+        while tb and tb.tb_next:
+            tb = tb.tb_next
+        where = f"{os.path.basename(tb.tb_frame.f_code.co_filename)}:{tb.tb_lineno}" if tb else ''
+        LAST_FAIL[c.app.name] = (datetime.now(KST).strftime('%m-%d %H:%M'), f'{type(e).__name__} {where}')    # 오류 종류 · 코드 위치만
         return 0
     store.add_usage(today(), use)
     if not out:                                      # AI 실패 (키 · 권한 · 모델) 또는 빈 답 → 로그에 앱 이름 · 실패 수만
@@ -2131,6 +2136,7 @@ def status_once(token):
            'code': SYNC_OK.get('code', '?'), 'chars': len(roster.chars), 'voice': VSTAT,
            'opus': opus_ready(),
            'talk_put': 'ok' if TALK_PUT_N[0] and not TALK_PUT_N[1] else (f'실패 {TALK_PUT_N[1]}' if TALK_PUT_N[1] else '아직'),
+           'fail': {k: f'{v[0]} {v[1]}'[:120] for k, v in LAST_FAIL.items()},
            'version': os.popen('git -C /opt/cotalk-discord rev-parse --short HEAD 2>/dev/null').read().strip()}
     h = hashlib.sha1(json.dumps(st_, sort_keys=True).encode()).hexdigest()
     if store.d.get('status_sent') == h:

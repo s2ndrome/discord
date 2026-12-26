@@ -896,6 +896,7 @@ class Roster:
                 try:
                     a.sync()
                     SYNC_NOTE.pop(n, None)
+                    SYNC_OK[n] = {'at': int(time.time()), 'files': len(a.defs) if hasattr(a, 'defs') else 0}
                 except Exception as e:
                     SYNC_NOTE[n] = f'사이트 캐릭터 목록을 못 받음 ({str(e) if isinstance(e, RuntimeError) else type(e).__name__})'
                 continue
