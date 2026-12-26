@@ -9,11 +9,13 @@
  "voice": {},
  "opus": true,
  "talk_put": "ok",
- "fail": {},
+ "fail": {
+  "dc": "12-26 23:14 버텍스(global) · HTTP 429 RESOURCE_EXHAUSTED"
+ },
  "bots": {
   "cotalk:main": "연결됨 · 서버 1개",
   "dc:d413823a7ec": "연결됨 · 서버 0개"
  },
  "version": "",
- "at": "12-26 22:44"
+ "at": "12-26 23:14"
 }
