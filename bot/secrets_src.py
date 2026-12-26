@@ -51,7 +51,7 @@ def token():
     return _TOK['v']
 
 
-def get(name, required=True):
+def get(name, required=True, why=None):
     v = (os.environ.get(NAMES.get(name, '')) or '').strip()
     if v:
         return v
@@ -63,5 +63,7 @@ def get(name, required=True):
     except Exception as e:
         if required:
             raise SystemExit(f'비밀 {name} 를 읽지 못했어요 ({type(e).__name__}). README 의 "비밀 넣기"를 확인해 주세요.')
+        if why is not None:                          # 왜 못 읽었는지 (404 = 비밀 없음, 403 = 읽을 권한 없음)
+            why[name] = getattr(e, 'code', None) or type(e).__name__
         return ''
     return v

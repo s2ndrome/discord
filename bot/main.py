@@ -2137,6 +2137,7 @@ def status_once(token):
            'opus': opus_ready(),
            'talk_put': 'ok' if TALK_PUT_N[0] and not TALK_PUT_N[1] else (f'실패 {TALK_PUT_N[1]}' if TALK_PUT_N[1] else '아직'),
            'fail': {k: f'{v[0]} {v[1]}'[:120] for k, v in LAST_FAIL.items()},
+           'bots': dict(BOT_STATE),
            'version': os.popen('git -C /opt/cotalk-discord rev-parse --short HEAD 2>/dev/null').read().strip()}
     h = hashlib.sha1(json.dumps(st_, sort_keys=True).encode()).hexdigest()
     if store.d.get('status_sent') == h:
@@ -2158,12 +2159,21 @@ def status_once(token):
 # ---------------------------------------------------------------- 캐릭터 전용 봇 (있으면 웹훅 대신)
 #   Secret Manager 에 discord-token-<앱> (예: discord-token-t, discord-token-cotalk) 이 있으면 그 캐릭터가 자기 봇으로 말함.
 #   한 앱에서 캐릭터를 여러 개 쓸 땐 discord-token-<앱>-<캐릭터id>. 이 봇들은 메시지를 안 읽어서 권한 있는 인텐트 필요 없음
+BOT_STATE = {}       # 캐릭터 → 전용 봇 상태 (상태 파일 · /진단 용, 토큰 값은 절대 안 넣음)
+
+
 def bot_token(c):
     one = sum(1 for x in roster.chars.values() if x.app.name == c.app.name) == 1
+    why = {}
     for n in [f'discord-token-{c.app.name}-{c.cid}'] + ([f'discord-token-{c.app.name}'] if one else []):
-        v = secrets_src.get(n, required=False)
+        v = secrets_src.get(n, required=False, why=why)
         if v:
+            BOT_STATE[c.key] = '토큰 찾음, 켜는 중'
             return v
+    codes = set(why.values())
+    if c.app.name == 'dc' or 403 in codes:
+        BOT_STATE[c.key] = '토큰 읽을 권한 없음 (Secret Manager 권한 단계)' if 403 in codes else \
+                           ('토큰 비밀 없음' if codes <= {404} else f"토큰 못 읽음 ({', '.join(map(str, codes))})")
     return ''
 
 
@@ -2199,6 +2209,7 @@ async def run_char_bot(key, token):
         if bots.get(str(cb.user.id)) != key:
             bots[str(cb.user.id)] = key
             store.save()
+        BOT_STATE[key] = f'연결됨 · 서버 {len(cb.guilds)}개'
         await fit_bot(key)
         log.info('캐릭터 전용 봇 연결됨 · 서버 %d개', len(cb.guilds))
         asyncio.create_task(voice_rejoin(cb))
@@ -2212,6 +2223,7 @@ async def run_char_bot(key, token):
         await cb.start(token)
     except Exception as e:
         warn('캐릭터 전용 봇 못 켬', e)
+        BOT_STATE[key] = f'못 켬 ({type(e).__name__})'
     finally:
         if CHAR_BOTS.get(key) is cb:
             CHAR_BOTS.pop(key, None)
