@@ -54,6 +54,7 @@ HUMAN_OF_HOW = ('{of}의 주인이야 ({of}이(가) 이 사람을 부르는 이�
                 '너와는 따로 정해진 관계가 없으니 처음 알게 된 사이처럼, 캐릭터 성격대로 대해.')
 CHAR_OTHER_HOW = '디스코드에 같이 있는 {owner}의 캐릭터야 ({app} 쪽). {user}의 캐릭터가 아니야. 따로 정해진 관계가 없으니 처음 알게 된 사이처럼, 캐릭터 성격대로 대해.'
 AFF_MARK = re.compile(r'\[\s*호감도\s*-\s*(\d{1,2})\s*[:：]?\s*([^\]\n]{1,40})\]')
+REACT = re.compile(r'\[\s*반응\s*[=:：]\s*([^\]\n]{1,40}?)\s*\]')
 DSTK = re.compile(r'\[\s*서버스티커\s*=\s*([^\]]{1,40}?)\s*\]')
 PIC_NOTE = ("\n\n# 첨부한 그림\n대화 속 '(… N번 · 첨부)' 표시가 붙은 것들을 순서대로 1번부터 {n}장 첨부했어. "
             "'사진 N번' 은 사람이 디스코드에 올린 실제 사진이야. '스티커 · 이모지 = 그림 N번' 은 디스코드 스티커 · 이모지 그림이야 (실제 사진 아님, 기분 · 반응 표현). "
@@ -681,6 +682,10 @@ class App:
             for am in AFF_MARK.finditer(x):              # 호감도 깎기 표시 → 보내지 않고 따로
                 out.append(('aff', (am.group(2).strip()[:32], -min(10, max(1, int(am.group(1)))))))
             x = AFF_MARK.sub('', x)
+            for rm in REACT.finditer(x):                 # 이모지 반응 (한 차례 1개, 메시지로는 안 보냄)
+                if not any(k == 'react' for k, _ in out):
+                    out.append(('react', rm.group(1).strip()))
+            x = REACT.sub('', x)
             if not x.strip():
                 continue
             dm_ = DSTK.fullmatch(x.strip())

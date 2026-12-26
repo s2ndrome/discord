@@ -341,6 +341,44 @@ def fill_emoji(ch, text):
     return re.sub(r'\s{2,}', ' ', re.sub(r'\{(\w{2,32})\}', one, text)).strip()
 
 
+def react_client(ch, c):
+    """이모지 반응을 남길 봇: 캐릭터 전용 봇, 아니면 메인 봇이 그 캐릭터일 때만 (웹훅은 반응을 못 남김)"""
+    if not getattr(ch, 'guild', None):
+        return None
+    cb = CHAR_BOTS.get(c.key)
+    if cb and cb.is_ready() and cb.get_guild(ch.guild.id):
+        return cb
+    if store.d.get('main_char') == c.key and client.is_ready():
+        return client
+    return None
+
+
+def react_emoji(ch, v):
+    """[반응=…] 값 → 디스코드에 넣을 이모지 (유니코드 이모지 하나, 또는 {서버이모지})"""
+    v = v.strip()
+    m_ = re.fullmatch(r'\{?:?(\w{2,32}):?\}?', v)
+    if m_:
+        for e in getattr(ch.guild, 'emojis', ()):
+            if e.available and e.name.lower() == m_.group(1).lower():
+                return e
+        return None
+    if len(v) > 8 or re.search(r'[\w\s]', v):
+        return None
+    return v
+
+
+async def react(ch, c, thread, v):
+    cl = react_client(ch, c)
+    e = react_emoji(ch, v) if cl else None
+    d = next((x for x in reversed(thread) if x.get('from_acc') != f'c:{c.key}'), None)
+    if not e or not d:
+        return
+    try:
+        await cl.get_partial_messageable(ch.id, guild_id=ch.guild.id, type=ch.type).get_partial_message(d['id']).add_reaction(e)
+    except Exception as ex:                          # 반응 실패는 말하기에 영향 없게
+        warn('반응 못 남김', ex)
+
+
 def find_sticker(ch, name):
     sts = [x for x in getattr(getattr(ch, 'guild', None), 'stickers', ()) if x.available]
     n = name.strip().lower()
@@ -395,6 +433,9 @@ def server_rule(ch, c):
     if ems:
         out += ("\n- 이 디스코드 서버의 이모지를 쓸 수 있어: 문장 안에 {이름} 처럼 중괄호로 써 (예: 진짜 웃기다 {" + ems[0] + "}). "
                 f"쓸 수 있는 이름은 이것뿐: {', '.join(ems)}. 가끔, 어울릴 때만. 대화 속 {{이름}} 도 서버 이모지야.")
+    if react_client(ch, c):
+        out += ("\n- 메시지에 이모지 반응을 남길 수 있어: 아무 줄에 [반응=😂] 처럼 써 (이모지 하나" + (", 서버 이모지는 [반응={" + ems[0] + "}]" if ems else '') +
+                "). 가장 최근에 남이 한 말에 달려. 사람들한테 안 보이는 표시야. 가끔, 말 대신 반응만 해도 돼 (그땐 그 줄만 써).")
     if sts:
         names = ', '.join(x.name + (f'({x.emoji})' if getattr(x, 'emoji', '') else '') for x in sts)
         out += ("\n- 이 서버의 스티커를 보낼 수 있어: 메시지 한 줄을 통째로 [서버스티커=이름] 으로 써 (다른 글과 섞지 말고). "
@@ -556,7 +597,9 @@ async def speak(ch, conf, c, peek=False, note=''):
             aff_add(c, d['uid'], d['name'], delta)
             RUDE.setdefault(c.key, set()).add(d['uid'])
             log.info('[호감도] %s %d', c.key, delta)
-    out = [x for x in out if x[0] != 'aff']
+    for v in [v for k, v in out if k == 'react']:
+        await react(ch, c, thread, v)
+    out = [x for x in out if x[0] not in ('aff', 'react')]
     n = 0
     for i, (kind, v) in enumerate(out):
         if i:
