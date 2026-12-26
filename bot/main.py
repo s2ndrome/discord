@@ -960,10 +960,15 @@ async def on_message(msg):
     if not active(conf):
         return
     rest, ooc = split_ooc(msg.clean_content or '')
+    if ooc and str(msg.author.id) != OWNER:          # OOC 는 봇 주인만: 다른 사람 것은 저장 안 하고 대화에서도 뺌
+        log.info('[OOC] 주인 아님, 무시')
+        if not rest and not msg.attachments and not msg.stickers:
+            return
+        ooc = []
     if ooc:                                          # 대화 밖 지시: 이 채널 캐릭터 모두가 이후 답에 따름
         lst = store.d.setdefault('ooc', {}).setdefault(str(msg.channel.id), [])
         name = getattr(msg.author, 'display_name', '') or msg.author.name
-        lst += [{'t': x[:500], 'by': name[:32], 'at': int(time.time())} for x in ooc]
+        lst += [{'t': x[:500], 'by': name[:32], 'at': int(time.time()), 'mid': msg.id} for x in ooc]
         del lst[:-OOC_MAX]
         store.save()
         with contextlib.suppress(Exception):
@@ -978,6 +983,19 @@ async def on_message(msg):
             return                                   # 진행 중인 차례가 끝나면 이어서 봄
         t.cancel()
     st['task'] = asyncio.create_task(run_channel(msg.channel))
+
+
+@client.event
+async def on_raw_message_delete(ev):
+    """OOC 를 쓴 디스코드 메시지를 지우면 그 지시도 같이 지움"""
+    lst = (store.d.get('ooc') or {}).get(str(ev.channel_id))
+    if not lst:
+        return
+    left = [x for x in lst if x.get('mid') != ev.message_id]
+    if len(left) != len(lst):
+        lst[:] = left
+        store.save()
+        log.info('[OOC] 메시지 삭제로 지시 뺌')
 
 
 @client.event
@@ -1413,6 +1431,8 @@ ogrp = app_commands.Group(name='ooc', description='대화 밖 지시 (채팅에 
 
 @ogrp.command(name='보기', description='이 채널에 저장된 OOC 지시')
 async def cmd_ooc_list(it: discord.Interaction):
+    if not is_owner(it):
+        return await deny(it)
     lst = ooc_of(it.channel) if it.channel else []
     await it.response.send_message(('이 채널 OOC 지시 (캐릭터 모두가 따름, 겹치면 나중 것 우선):\n' + '\n'.join(f'{i}. {x}' for i, x in enumerate(lst, 1)))[:1900]
                                    if lst else '이 채널에 저장된 OOC 지시가 없어요. 채팅에 `ooc: 지시` 처럼 쓰면 저장돼요.', ephemeral=True)
@@ -1421,6 +1441,8 @@ async def cmd_ooc_list(it: discord.Interaction):
 @ogrp.command(name='지우기', description='이 채널 OOC 지시 지우기 (번호를 비우면 전부)')
 @app_commands.rename(n='번호')
 async def cmd_ooc_clear(it: discord.Interaction, n: int = 0):
+    if not is_owner(it):
+        return await deny(it)
     lst = (store.d.get('ooc') or {}).get(str(it.channel_id), [])
     if n:
         if not 1 <= n <= len(lst):
