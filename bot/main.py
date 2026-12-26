@@ -1429,6 +1429,22 @@ async def cmd_aff_reset(it: discord.Interaction, key: str, who: discord.Member =
 ogrp = app_commands.Group(name='ooc', description='대화 밖 지시 (채팅에 ooc: … 라고 쓰면 저장돼서 캐릭터들이 계속 따름)')
 
 
+@ogrp.command(name='쓰기', description='OOC 지시 넣기 (나한테만 보이고 채팅엔 안 남음)')
+@app_commands.rename(text='지시')
+@app_commands.describe(text='캐릭터들이 이후 답에 따를 대화 밖 지시')
+async def cmd_ooc_add(it: discord.Interaction, text: str):
+    if not is_owner(it):
+        return await deny(it)
+    text = text.strip()[:500]
+    if not text or not it.channel:
+        return await it.response.send_message('지시를 넣어 주세요.', ephemeral=True)
+    lst = store.d.setdefault('ooc', {}).setdefault(str(it.channel_id), [])
+    lst.append({'t': text, 'by': (getattr(it.user, 'display_name', '') or it.user.name)[:32], 'at': int(time.time())})
+    del lst[:-OOC_MAX]
+    store.save()
+    await it.response.send_message(f'OOC {len(lst)}번으로 넣었어요. 이 채널 캐릭터 모두가 다음 답부터 따라요. (다른 사람한텐 안 보여요)', ephemeral=True)
+
+
 @ogrp.command(name='보기', description='이 채널에 저장된 OOC 지시')
 async def cmd_ooc_list(it: discord.Interaction):
     if not is_owner(it):
