@@ -8,8 +8,12 @@
  "chars": 3,
  "voice": {},
  "opus": true,
- "talk_put": "ok",
+ "talk_put": "아직",
  "fail": {},
+ "bots": {
+  "cotalk:main": "연결됨 · 서버 1개",
+  "dc:d413823a7ec": "연결됨 · 서버 0개"
+ },
  "version": "",
- "at": "12-26 21:21"
+ "at": "12-26 21:42"
 }
