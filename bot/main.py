@@ -141,8 +141,40 @@ def split_ooc(text):
     return re.sub(r'[ \t]{2,}', ' ', text).strip(), out
 
 
+OOC_TTL = {'1': '1시간', '6': '6시간', '24': '하루', '72': '3일', '168': '일주일', '0': '계속 (직접 지울 때까지)'}
+
+
+def ooc_ttl():
+    """OOC 가 저절로 사라지기까지 시간(시간 단위, 0 = 계속). /ooc 유지시간 으로 바꿈, 기본 하루"""
+    return int(store.d.get('ooc_ttl', 24))
+
+
+def ooc_end(x):
+    """이 OOC 가 사라지는 시각 (0 = 계속). 예전에 넣은 것(exp 없음)은 넣은 때 + 기본 시간"""
+    if 'exp' in x:
+        return x['exp']
+    return x.get('at', 0) + ooc_ttl() * 3600 if ooc_ttl() else 0
+
+
+def ooc_prune(chid):
+    """유지 시간이 지난 OOC 지우기 → 남은 목록"""
+    lst = (store.d.get('ooc') or {}).get(str(chid), [])
+    now = int(time.time())
+    left = [x for x in lst if not ooc_end(x) or ooc_end(x) > now]
+    if len(left) != len(lst):
+        lst[:] = left
+        store.save()
+        log.info('[OOC] 시간 지나서 지움')
+    return lst
+
+
+def ooc_exp(hours=None):
+    h = ooc_ttl() if hours is None else hours
+    return int(time.time()) + h * 3600 if h else 0
+
+
 def ooc_of(ch):
-    return [f"({x['by']}) {x['t']}" for x in (store.d.get('ooc') or {}).get(str(ch.id), [])]
+    return [f"({x['by']}) {x['t']}" for x in ooc_prune(ch.id)]
 
 
 def entry(msg):
@@ -1043,7 +1075,7 @@ async def on_message(msg):
     if ooc:                                          # 대화 밖 지시: 이 채널 캐릭터 모두가 이후 답에 따름
         lst = store.d.setdefault('ooc', {}).setdefault(str(msg.channel.id), [])
         name = getattr(msg.author, 'display_name', '') or msg.author.name
-        lst += [{'t': x[:500], 'by': name[:32], 'at': int(time.time()), 'mid': msg.id} for x in ooc]
+        lst += [{'t': x[:500], 'by': name[:32], 'at': int(time.time()), 'mid': msg.id, 'exp': ooc_exp()} for x in ooc]
         del lst[:-OOC_MAX]
         store.save()
         with contextlib.suppress(Exception):
@@ -1507,24 +1539,49 @@ ogrp = app_commands.Group(name='ooc', description='대화 밖 지시 (채팅에 
 @ogrp.command(name='쓰기', description='OOC 지시 넣기 (나한테만 보이고 채팅엔 안 남음)')
 @app_commands.rename(text='지시')
 @app_commands.describe(text='캐릭터들이 이후 답에 따를 대화 밖 지시')
-async def cmd_ooc_add(it: discord.Interaction, text: str):
+@app_commands.rename(keep='유지시간')
+@app_commands.describe(keep='이 지시가 저절로 사라지기까지 (비우면 기본값, /ooc 유지시간)')
+@app_commands.choices(keep=[app_commands.Choice(name=v, value=k) for k, v in OOC_TTL.items()])
+async def cmd_ooc_add(it: discord.Interaction, text: str, keep: str = ''):
     if not is_owner(it):
         return await deny(it)
     text = text.strip()[:500]
     if not text or not it.channel:
         return await it.response.send_message('지시를 넣어 주세요.', ephemeral=True)
+    ooc_prune(it.channel_id)
     lst = store.d.setdefault('ooc', {}).setdefault(str(it.channel_id), [])
-    lst.append({'t': text, 'by': (getattr(it.user, 'display_name', '') or it.user.name)[:32], 'at': int(time.time())})
+    h = int(keep) if keep else ooc_ttl()
+    lst.append({'t': text, 'by': (getattr(it.user, 'display_name', '') or it.user.name)[:32], 'at': int(time.time()), 'exp': ooc_exp(h)})
     del lst[:-OOC_MAX]
     store.save()
-    await it.response.send_message(f'OOC {len(lst)}번으로 넣었어요. 이 채널 캐릭터 모두가 다음 답부터 따라요. (다른 사람한텐 안 보여요)', ephemeral=True)
+    await it.response.send_message(f'OOC {len(lst)}번으로 넣었어요. 이 채널 캐릭터 모두가 다음 답부터 따라요. '
+                                   f"({OOC_TTL.get(str(h), f'{h}시간')}{' 뒤 저절로 사라져요' if h else ' 유지'} · 다른 사람한텐 안 보여요)", ephemeral=True)
+
+
+@ogrp.command(name='유지시간', description='OOC 가 저절로 사라지기까지 기본 시간 (채팅 ooc: · /ooc 쓰기 기본값)')
+@app_commands.rename(keep='시간')
+@app_commands.choices(keep=[app_commands.Choice(name=v, value=k) for k, v in OOC_TTL.items()])
+async def cmd_ooc_ttl(it: discord.Interaction, keep: str):
+    if not is_owner(it):
+        return await deny(it)
+    store.d['ooc_ttl'] = int(keep)
+    store.save()
+    await it.response.send_message(f'이제 새 OOC 는 기본으로 {OOC_TTL[keep]}{" 뒤 저절로 사라져요" if keep != "0" else " 남아요"}. (이미 넣은 건 넣을 때 정한 대로)', ephemeral=True)
 
 
 @ogrp.command(name='보기', description='이 채널에 저장된 OOC 지시')
 async def cmd_ooc_list(it: discord.Interaction):
     if not is_owner(it):
         return await deny(it)
-    lst = ooc_of(it.channel) if it.channel else []
+    raw = ooc_prune(it.channel_id) if it.channel else []
+
+    def left(x):
+        e = ooc_end(x)
+        if not e:
+            return '계속'
+        m_ = max(0, e - int(time.time())) // 60
+        return f'{m_ // 60}시간 {m_ % 60}분 남음' if m_ >= 60 else f'{m_}분 남음'
+    lst = [f"({x['by']}) {x['t']} · {left(x)}" for x in raw]
     await it.response.send_message(('이 채널 OOC 지시 (캐릭터 모두가 따름, 겹치면 나중 것 우선):\n' + '\n'.join(f'{i}. {x}' for i, x in enumerate(lst, 1)))[:1900]
                                    if lst else '이 채널에 저장된 OOC 지시가 없어요. 채팅에 `ooc: 지시` 처럼 쓰면 저장돼요.', ephemeral=True)
 
@@ -1534,6 +1591,7 @@ async def cmd_ooc_list(it: discord.Interaction):
 async def cmd_ooc_clear(it: discord.Interaction, n: int = 0):
     if not is_owner(it):
         return await deny(it)
+    ooc_prune(it.channel_id)
     lst = (store.d.get('ooc') or {}).get(str(it.channel_id), [])
     if n:
         if not 1 <= n <= len(lst):
