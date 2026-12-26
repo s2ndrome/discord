@@ -184,6 +184,15 @@ def entry(msg):
         if msg.attachments and text:
             ks = {media_kind(a) or 'photo' for a in msg.attachments}
             text += ' (' + '·'.join(x for k_, x in (('photo', '사진'), ('audio', '음성'), ('video', '동영상')) if k_ in ks) + '도 보냄)'
+        for em in [e for e in msg.embeds if e.title or e.description][:2]:          # 링크 미리보기 (유튜브 등): 제목 · 채널 · 썸네일
+            site = (em.provider.name if em.provider and em.provider.name else '') or '링크'
+            who = em.author.name if em.author and em.author.name else ''
+            desc = re.sub(r'\s+', ' ', em.description or '')[:160] if site != 'YouTube' else ''
+            tag = f"({'유튜브' if site == 'YouTube' else site} 링크: '{(em.title or '')[:120]}'" + (f' · {who[:40]}' if who else '') + (f' · {desc}' if desc else '') + ')'
+            text, raw = f'{text} {tag}'.strip(), f'{raw} {tag}'.strip()
+            th = (em.thumbnail.proxy_url or em.thumbnail.url) if em.thumbnail else ''
+            if th and str(th).startswith('https://media.discordapp.net/'):
+                imgs.append({'kind': 'link', 'name': (em.title or site)[:60], 'url': str(th)})
         call = [BOT_OWNER[u.id] for u in msg.mentions if u.id in BOT_OWNER]       # @캐릭터봇 멘션
         r = msg.reference.resolved if msg.reference else None
         if isinstance(r, discord.Message):                                          # 캐릭터 말에 답장 = 그 캐릭터 부름
@@ -545,6 +554,7 @@ async def pics_for(thread, c):
         n = len(pics) - nm
         label.setdefault(id(d), []).append(f'사진 {n}번' if a['kind'] == 'photo' else
                                            f"스티커 '{a['name']}' = 그림 {n}번 (실제 사진 아님)" if a['kind'] == 'sticker' else
+                                           f"링크 '{a['name']}' 썸네일 = 그림 {n}번" if a['kind'] == 'link' else
                                            '{' + a['name'] + '}' + f" 이모지 = 그림 {n}번 (실제 사진 아님)")
     for d in thread:
         if id(d) in label:
