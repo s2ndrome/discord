@@ -449,8 +449,9 @@ def server_rule(ch, c):
     if ems:
         out += ("\n- 이 디스코드 서버의 이모지를 쓸 수 있어: 문장 안에 {이름} 처럼 중괄호로 써 (예: 진짜 웃기다 {" + ems[0] + "}). "
                 f"쓸 수 있는 이름은 이것뿐: {', '.join(ems)}. 가끔, 어울릴 때만. 대화 속 {{이름}} 도 서버 이모지야.")
-    out += ("\n- 특정 사람 말에 답장으로 달고 싶으면 첫 메시지 맨 앞에 [답장=그 사람 이름] 을 붙여 (그 사람의 가장 최근 말에 답장돼, 표시는 안 보여). "
-            "여러 명이 동시에 말해서 누구한테 하는 말인지 헷갈릴 때나 예전 말을 집어서 대답할 때만, 가끔. 대화 속 (○○의 '…'에 답장) 은 누가 그 말에 답장했다는 뜻이야.")
+    out += ("\n- 대화 속 (○○의 '…'에 답장) 은 누가 그 말에 답장했다는 뜻이야. 너한테 답장한 거면 그 말에 이어서 대답해."
+            "\n- 드물게, 사람(캐릭터 말고)의 좀 전 말을 집어서 대답할 때만 첫 메시지 맨 앞에 [답장=그 사람 디스코드 이름 그대로] 를 붙여. "
+            "보통은 쓰지 마 (바로 위 말에 대답하거나 그냥 이어서 말할 때, 다른 캐릭터한테 말할 때는 절대 안 씀).")
     if react_client(ch, c):
         out += ("\n- 메시지에 이모지 반응을 남길 수 있어: 아무 줄에 [반응=😂] 처럼 써 (이모지 하나" + (", 서버 이모지는 [반응={" + ems[0] + "}]" if ems else '') +
                 "). 가장 최근에 남이 한 말에 달려. 사람들한테 안 보이는 표시야. 가끔, 말 대신 반응만 해도 돼 (그땐 그 줄만 써).")
@@ -623,9 +624,13 @@ async def speak(ch, conf, c, peek=False, note=''):
     for v in [v for k, v in out if k == 'react']:
         await react(ch, c, thread, v)
     ref = None
-    for name in [v for k, v in out if k == 'reply']:  # 답장: 그 사람(없으면 남)의 가장 최근 말
-        others = [x for x in thread if x.get('from_acc') != f'c:{c.key}']
-        ref = next((x for x in reversed(others) if name and (x['name'] == name or name in x['name'] or x['name'] in name)), None) or (others[-1] if others else None)
+    for name in [v for k, v in out if k == 'reply']:  # 답장: 이름이 딱 맞는 사람(캐릭터 말고)의 최근 말. 못 찾거나 바로 위 말이면 그냥 보냄
+        nm = re.sub(r'\s+', '', name).lower()
+        ppl = [x for x in thread[-15:] if not x['bot']]
+        ref = next((x for x in reversed(ppl) if nm and re.sub(r'\s+', '', x['name']).lower() == nm), None)
+        if ref is thread[-1] or (ref and ref['uid'] == thread[-1].get('uid')):
+            ref = None
+        log.info('[답장] %s', '함' if ref else '안 함')
     out = [x for x in out if x[0] not in ('aff', 'react', 'reply')]
     n = 0
     for i, (kind, v) in enumerate(out):
