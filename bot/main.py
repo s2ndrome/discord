@@ -199,6 +199,13 @@ def entry(msg):
             k = HOOK_OWNER.get(r.webhook_id) if r.webhook_id else BOT_OWNER.get(r.author.id)
             if k:
                 call.append(k)
+    r = msg.reference.resolved if msg.reference else None
+    if isinstance(r, discord.Message):                # 누구의 어떤 말에 답장했는지
+        k = HOOK_OWNER.get(r.webhook_id) if r.webhook_id else BOT_OWNER.get(r.author.id)
+        rn = dname(roster.chars[k]) if k and k in roster.chars else (getattr(r.author, 'display_name', '') or r.author.name)
+        q = re.sub(r'\s+', ' ', split_ooc(r.clean_content or '')[0])[:60] or '사진 · 이모티콘'
+        tag = f"({rn}의 '{q}'에 답장)"
+        text, raw = f'{tag} {text}'.strip(), f'{tag} {raw}'.strip()
     uid = str(msg.author.id)
     return {'id': msg.id, 'from_acc': f'c:{key}' if key else f'u:{uid}', 'text': text[:1500], 'lid': lid, 'bot': bool(key),
             'at': msg.created_at, 'name': getattr(msg.author, 'display_name', '') or msg.author.name, 'uid': uid,
@@ -442,6 +449,8 @@ def server_rule(ch, c):
     if ems:
         out += ("\n- 이 디스코드 서버의 이모지를 쓸 수 있어: 문장 안에 {이름} 처럼 중괄호로 써 (예: 진짜 웃기다 {" + ems[0] + "}). "
                 f"쓸 수 있는 이름은 이것뿐: {', '.join(ems)}. 가끔, 어울릴 때만. 대화 속 {{이름}} 도 서버 이모지야.")
+    out += ("\n- 특정 사람 말에 답장으로 달고 싶으면 첫 메시지 맨 앞에 [답장=그 사람 이름] 을 붙여 (그 사람의 가장 최근 말에 답장돼, 표시는 안 보여). "
+            "여러 명이 동시에 말해서 누구한테 하는 말인지 헷갈릴 때나 예전 말을 집어서 대답할 때만, 가끔. 대화 속 (○○의 '…'에 답장) 은 누가 그 말에 답장했다는 뜻이야.")
     if react_client(ch, c):
         out += ("\n- 메시지에 이모지 반응을 남길 수 있어: 아무 줄에 [반응=😂] 처럼 써 (이모지 하나" + (", 서버 이모지는 [반응={" + ems[0] + "}]" if ems else '') +
                 "). 가장 최근에 남이 한 말에 달려. 사람들한테 안 보이는 표시야. 가끔, 말 대신 반응만 해도 돼 (그땐 그 줄만 써).")
@@ -452,7 +461,7 @@ def server_rule(ch, c):
     return out
 
 
-async def send(ch, c, kind, v):
+async def send(ch, c, kind, v, ref=None):
     if kind == 'text':
         v = fill_emoji(ch, md_fit(c, v))
         if not v:
@@ -466,7 +475,8 @@ async def send(ch, c, kind, v):
     if bc:
         file = discord.File(io.BytesIO(v), filename='stk.png' if kind == 'sticker' else 'photo.jpg') if kind != 'text' else None
         try:
-            await bc.send(content=v if kind == 'text' else None, file=file, allowed_mentions=discord.AllowedMentions.none())
+            rk = {'reference': discord.MessageReference(message_id=ref['id'], channel_id=ch.id, fail_if_not_exists=False), 'mention_author': False} if ref else {}
+            await bc.send(content=v if kind == 'text' else None, file=file, allowed_mentions=discord.AllowedMentions.none(), **rk)
             if kind == 'text':
                 read_aloud(ch, c, v)
             return
@@ -479,6 +489,9 @@ async def send(ch, c, kind, v):
     if isinstance(ch, discord.Thread):
         kw['thread'] = ch
     if kind == 'text':
+        if ref:                                      # 웹훅은 진짜 답장을 못 해서 인용으로
+            q = re.sub(r'\s+', ' ', ref.get('raw') or ref.get('text') or '')[:50]
+            v = f"> {ref['name'][:20]}: {q}\n{v}"[:2000]
         await wh.send(content=v, **kw)
     elif kind == 'sticker':
         await wh.send(file=discord.File(io.BytesIO(v), filename='stk.png'), **kw)
@@ -609,7 +622,11 @@ async def speak(ch, conf, c, peek=False, note=''):
             log.info('[호감도] %s %d', c.key, delta)
     for v in [v for k, v in out if k == 'react']:
         await react(ch, c, thread, v)
-    out = [x for x in out if x[0] not in ('aff', 'react')]
+    ref = None
+    for name in [v for k, v in out if k == 'reply']:  # 답장: 그 사람(없으면 남)의 가장 최근 말
+        others = [x for x in thread if x.get('from_acc') != f'c:{c.key}']
+        ref = next((x for x in reversed(others) if name and (x['name'] == name or name in x['name'] or x['name'] in name)), None) or (others[-1] if others else None)
+    out = [x for x in out if x[0] not in ('aff', 'react', 'reply')]
     n = 0
     for i, (kind, v) in enumerate(out):
         if i:
@@ -617,7 +634,7 @@ async def speak(ch, conf, c, peek=False, note=''):
             async with typing(ch, c):
                 await asyncio.sleep(wait)
         try:
-            await send(ch, c, kind, v)
+            await send(ch, c, kind, v, ref if n == 0 and kind == 'text' else None)
             n += 1
             store.d.setdefault('last_ch', {})[c.key] = ch.id       # 앱에서 "디코에 말해" 하면 여기로
         except discord.HTTPException as e:
