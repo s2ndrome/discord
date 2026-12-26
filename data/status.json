@@ -2,13 +2,14 @@
  "apps": {
   "t": "ok",
   "cotalk": "ok",
-  "dc": "아직"
+  "dc": "ok"
  },
  "code": "talk 서버",
  "chars": 3,
  "voice": {},
  "opus": true,
  "talk_put": "ok",
+ "fail": {},
  "version": "",
- "at": "12-26 20:59"
+ "at": "12-26 21:21"
 }
