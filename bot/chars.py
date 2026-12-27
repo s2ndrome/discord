@@ -283,21 +283,34 @@ APP_CREDS = {}      # 앱 → (읽은 때, {'json': 서비스 계정 JSON, 'keys
 JSON_TOK = {}       # 앱 → (프로젝트, 토큰, 만료)
 
 
-def app_creds(app):
-    """앱마다 따로 쓸 구글 AI 키 (Secret Manager: gemini-key-<앱> · vertex-json-<앱>). 10분마다 다시 읽음. 값은 메모리에만"""
-    app = base_app(app)
-    t, v = APP_CREDS.get(app, (0, None))
-    if v is not None and time.time() - t < 600:
+CUR_CHAR = ['']      # 지금 말하는 캐릭터 '<앱>-<캐릭터id>' (speak 는 LOCK 안에서 하나씩만 돌아서 전역으로 충분)
+
+
+def read_creds(name):
+    """Secret Manager gemini-key-<name> · vertex-json-<name>. 있으면 10분, 없으면 1시간 동안 다시 안 읽음. 값은 메모리에만"""
+    t, v = APP_CREDS.get(name, (0, None))
+    if v is not None and time.time() - t < (600 if v['json'] or v['keys'] else 3600):
         return v
-    keys = secrets_src.get(f'gemini-key-{app}', required=False)
-    v = {'json': secrets_src.get(f'vertex-json-{app}', required=False),
+    keys = secrets_src.get(f'gemini-key-{name}', required=False)
+    v = {'json': secrets_src.get(f'vertex-json-{name}', required=False),
          'keys': list(dict.fromkeys(k for k in re.split(r'[\s,]+', keys) if k))[:4]}
-    APP_CREDS[app] = (time.time(), v)
+    APP_CREDS[name] = (time.time(), v)
     return v
+
+
+def app_creds(app, char=None):
+    """구글 AI 키: 캐릭터 전용 (gemini-key-<앱>-<캐릭터id> · vertex-json-<앱>-<캐릭터id>) → 없으면 앱 전용 (gemini-key-<앱> · vertex-json-<앱>)"""
+    char = CUR_CHAR[0] if char is None else char
+    if char:
+        v = read_creds(char)
+        if v['json'] or v['keys']:
+            return dict(v, who='char')
+    return dict(read_creds(base_app(app)), who='app')
 
 
 def json_token(app, raw):
     """서비스 계정 JSON → 1시간짜리 토큰 (50분 동안 다시 씀)"""
+    app = hashlib.sha1(raw.encode()).hexdigest()           # 같은 JSON 이면 토큰 같이 씀 (앱 · 캐릭터 상관없이)
     c = JSON_TOK.get(app)
     if c and c[2] > time.time():
         return c[0], c[1]
@@ -371,10 +384,10 @@ def tts(app, voice, text):
     return st_.tobytes(), ''
 
 
-def cred_info(app):
-    """이 앱이 지금 쓰는 구글 AI 계정 (비밀 값은 빼고 프로젝트 · 계정 이름만)"""
-    cr = app_creds(app)
-    out = []
+def cred_info(app, char=''):
+    """이 앱(캐릭터)이 지금 쓰는 구글 AI 계정 (비밀 값은 빼고 프로젝트 · 계정 이름만)"""
+    cr = app_creds(app, char)
+    out = ['캐릭터 전용'] if cr.get('who') == 'char' else []
     if cr['json']:
         try:
             sa = json.loads(cr['json'])
@@ -619,6 +632,13 @@ class App:
     # ------------------------------------------------------------ 말하기
     def speak(self, cid, ms, info, thread, mem_mode, extra_short, scan, dc_name='', dc_models=None, pics=(), nsfw='off', extra_rule='', room='', peek=False, note='', ooc=(), aff=''):
         """sb_grp_write 그대로 → [('text', 글) | ('photo', jpg)], 사용량"""
+        CUR_CHAR[0] = f'{self.name}-{cid}'
+        try:
+            return self._speak(cid, ms, info, thread, mem_mode, extra_short, scan, dc_name, dc_models, pics, nsfw, extra_rule, room, peek, note, ooc, aff)
+        finally:
+            CUR_CHAR[0] = ''
+
+    def _speak(self, cid, ms, info, thread, mem_mode, extra_short, scan, dc_name, dc_models, pics, nsfw, extra_rule, room, peek, note, ooc, aff):
         m = self.mod
         cfg, store = self.ctx(cid)
         if ooc and hasattr(m, 'OOC'):                    # 디스코드 채널 OOC 지시 (앱 카톡의 OOC 뒤에, 겹치면 나중 것 우선)

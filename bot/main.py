@@ -28,7 +28,7 @@ import discord
 from discord import app_commands
 
 from . import secrets_src
-from .chars import LOCK, SYNC_NOTE, SYNC_OK, VOICES, Roster, cred_info, sync_files, talk_dispatch, talk_put, tts
+from .chars import LOCK, SYNC_NOTE, SYNC_OK, VOICES, Roster, app_creds, cred_info, sync_files, talk_dispatch, talk_put, tts
 from .store import MEM_MODES, NSFW_MODES, Store
 
 logging.basicConfig(level=logging.INFO, format='%(asctime)s %(levelname)s %(message)s')
@@ -899,6 +899,7 @@ def dc_status_once():
         own = bool(cb and cb is not client and cb.is_ready())
         out[cid] = {'bot': own, 'bot_name': str(cb.user) if own and cb.user else '', 'channels': chans.get(key, 0),
                     'guilds': len(cb.guilds) if own else 0, 'bot_id': str(cb.user.id) if own and cb.user else '',
+                    'ai': app_creds('dc', f'dc-{cid}').get('who', 'app'), 'ai_secret': f'gemini-key-dc-{cid}',
                     'secret': f'discord-token-dc-{cid}', 'invite': f'https://discord.com/oauth2/authorize?client_id={cb.user.id}&scope=bot&permissions=70632560'
                     if own and cb.user else ''}
     out = {'chars': out, 'bot_sa': f'talk-discord-bot@{secrets_src.project()}.iam.gserviceaccount.com', 'project': secrets_src.project()}
@@ -2043,7 +2044,9 @@ async def cmd_use(it: discord.Interaction, reset: bool = False):
     ms = sorted((u.get('models') or {}).items(), key=lambda x: -x[1])
     mline = '\n'.join(f'· {m}: {n}번' for m, n in ms) or '· (아직 없음)'
     try:
-        creds = await asyncio.to_thread(lambda: '\n'.join(f'· {n}: {cred_info(n)}' for n in roster.apps))
+        creds = await asyncio.to_thread(lambda: '\n'.join([f'· {n}: {cred_info(n)}' for n in roster.apps if n != 'dc'] +
+                                                            [f'· {dname(c)}: {cred_info(c.app.name, f"{c.app.name}-{c.cid}")}' for c in roster.chars.values()
+                                                             if app_creds(c.app.name, f"{c.app.name}-{c.cid}").get('who') == 'char']))
     except Exception as e:
         creds = f'· (못 읽음: {type(e).__name__})'
     setl = '\n'.join(f"· {dname(roster.chars[k])}: {', '.join(v)}" for k, v in (store.d.get('dc_models') or {}).items() if k in roster.chars)
