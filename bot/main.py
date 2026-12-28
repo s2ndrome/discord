@@ -882,6 +882,22 @@ async def talk_export_loop():
             warn('사이트 캐릭터 상태 못 올림', e)
 
 
+LAG = {'max': 0.0, 'n': 0}     # 봇이 멈칫한 정도 (초). 3초 넘으면 디스코드 명령이 '응답하지 않았어요' 가 됨
+
+
+async def lag_watch():
+    """1초마다 깨어나서 늦게 깨어난 만큼 = 봇 전체가 멈춰 있던 시간. 2초 넘게 멈추면 로그 · 상태 파일에"""
+    loop = asyncio.get_running_loop()
+    while True:
+        t = loop.time()
+        await asyncio.sleep(1)
+        d = loop.time() - t - 1
+        if d > 2:
+            LAG['n'] += 1
+            LAG['max'] = max(LAG['max'], round(d, 1))
+            log.warning('[봇 멈칫] %.1f초', d)
+
+
 def dc_status_once():
     """연동 사이트에 보여 줄 것: 사이트 캐릭터마다 전용 봇이 붙었는지 · 쓰는 채널 수 (대화 내용 없음) → t 앱 data/discord/bots.json"""
     a = roster.apps.get('dc')
@@ -2141,7 +2157,8 @@ def status_once(token):
            'talk_put': 'ok' if TALK_PUT_N[0] and not TALK_PUT_N[1] else (f'실패 {TALK_PUT_N[1]}' if TALK_PUT_N[1] else '아직'),
            'fail': {k: f'{v[0]} {v[1]}'[:120] for k, v in LAST_FAIL.items()},
            'bots': dict(BOT_STATE),
-           'alive': datetime.now(KST).strftime('%m-%d %H시'),       # 한 시간에 한 번은 새로 써서 봇이 살아 있는지 보이게
+           'alive': datetime.now(KST).strftime('%m-%d %H시'),
+           'lag': f"2초 넘게 멈춤 {LAG['n']}번 · 최대 {LAG['max']}초" if LAG['n'] else '없음',       # 한 시간에 한 번은 새로 써서 봇이 살아 있는지 보이게
            'version': os.popen('git -C /opt/cotalk-discord rev-parse --short HEAD 2>/dev/null').read().strip()}
     h = hashlib.sha1(json.dumps(st_, sort_keys=True).encode()).hexdigest()
     if store.d.get('status_sent') == h:
@@ -2291,6 +2308,7 @@ async def on_ready():
         asyncio.create_task(refresh_loop())
         asyncio.create_task(export_loop())
         asyncio.create_task(talk_export_loop())
+        asyncio.create_task(lag_watch())
         asyncio.create_task(app_watch_loop())
         asyncio.create_task(start_char_bots())
         asyncio.create_task(voice_loop())
