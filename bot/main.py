@@ -834,8 +834,7 @@ async def kakao_send(ch, c, tail):
     try:
         await asyncio.to_thread(talk_export_once)
         hint = f"디스코드 #{getattr(ch, 'name', '')} 에서 누군가 '{' / '.join(tail[-3:])[:300]}' 라고 하면서 카톡 보내 달라고 했어"
-        with LOCK:
-            q = c.app.mod.seal(json.dumps({'mode': 'dcnudge', 'hint': hint, 'c': c.cid}, ensure_ascii=False).encode())
+        q = await asyncio.to_thread(locked, c.app.mod.seal, json.dumps({'mode': 'dcnudge', 'hint': hint, 'c': c.cid}, ensure_ascii=False).encode())   # LOCK 을 기다리는 동안 봇 전체가 멈추지 않게
         ok, st_ = await asyncio.to_thread(talk_dispatch, c.app.name, q)
         if not ok:
             log.warning('[카톡 보내기 요청 실패] %s HTTP %s', c.app.name, st_)
@@ -2142,6 +2141,7 @@ def status_once(token):
            'talk_put': 'ok' if TALK_PUT_N[0] and not TALK_PUT_N[1] else (f'실패 {TALK_PUT_N[1]}' if TALK_PUT_N[1] else '아직'),
            'fail': {k: f'{v[0]} {v[1]}'[:120] for k, v in LAST_FAIL.items()},
            'bots': dict(BOT_STATE),
+           'alive': datetime.now(KST).strftime('%m-%d %H시'),       # 한 시간에 한 번은 새로 써서 봇이 살아 있는지 보이게
            'version': os.popen('git -C /opt/cotalk-discord rev-parse --short HEAD 2>/dev/null').read().strip()}
     h = hashlib.sha1(json.dumps(st_, sort_keys=True).encode()).hexdigest()
     if store.d.get('status_sent') == h:
