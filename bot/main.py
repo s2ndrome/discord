@@ -649,7 +649,7 @@ async def speak(ch, conf, c, peek=False, note=''):
         return 0
     store.add_usage(today(), use)
     if not out:                                      # AI 실패 (키 · 권한 · 모델) 또는 빈 답 → 로그에 앱 이름 · 실패 수만
-        why = sorted({str(x.get('fail'))[:80] for x in use if isinstance(x, dict) and x.get('fail')})
+        why = sorted({(f"{x['model']}: " if x.get('model') else '') + str(x.get('fail'))[:80] for x in use if isinstance(x, dict) and x.get('fail')})   # 모델 이름 + 실패 종류
         log.warning('[%s 답 없음] 실패 %s', c.app.name, ', '.join(why) or '이유 모름 (빈 답이거나 키 · 권한 문제)')
         LAST_FAIL[c.app.name] = (datetime.now(KST).strftime('%m-%d %H:%M'), ', '.join(why) or '이유 모름 (빈 답)')
     for name, delta in [v for k, v in out if k == 'aff']:      # 무례하게 군 사람 호감도 깎기 (짝 없는 캐릭터만)
