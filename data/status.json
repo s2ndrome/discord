@@ -10,7 +10,7 @@
  "opus": true,
  "talk_put": "ok",
  "fail": {
-  "t": "12-29 02:25 gemini-3.8-flash: 버텍스(global) · HTTP 403 PERMISSION_DENIED, gemini-helium: 버텍스(global#2) · HTTP 429 RESOURCE"
+  "t": "12-29 02:31 gemini-3.8-flash: 버텍스(global) · HTTP 403 PERMISSION_DENIED, gemini-helium: 버텍스(global#2) · HTTP 429 RESOURCE"
  },
  "bots": {
   "cotalk:main": "연결됨 · 서버 1개"
@@ -18,5 +18,5 @@
  "alive": "12-29 02시",
  "lag": "없음",
  "version": "",
- "at": "12-29 02:31"
+ "at": "12-29 02:41"
 }
