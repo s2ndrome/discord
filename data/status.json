@@ -8,15 +8,13 @@
  "chars": 2,
  "voice": {},
  "opus": true,
- "talk_put": "ok",
- "fail": {
-  "t": "12-28 19:03 ?: HTTP 404 → 모델 이름 확인 · 429 → 한도(잠시 뒤 · 다른 지역) · 402 → AI Studio 크레딧 바닥 · 400/403 , ?: 모델1 · 버텍스(global): H"
- },
+ "talk_put": "아직",
+ "fail": {},
  "bots": {
   "cotalk:main": "연결됨 · 서버 1개"
  },
  "alive": "12-28 19시",
  "lag": "없음",
  "version": "",
- "at": "12-28 19:08"
+ "at": "12-28 19:20"
 }
