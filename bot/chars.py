@@ -442,8 +442,16 @@ def vertex_list(app, orig=None):
     raws = [cr['json']] if cr.get('who') == 'char' and cr['json'] else []
     if not raws and not (cr.get('who') == 'char' and cr['keys']):
         raws = kakao_keys(app) + ([cr['json']] if cr['json'] else [])
-    out = []
+    out, seen = [], set()
     for raw in dict.fromkeys(raws):
+        try:
+            sa = json.loads(raw)
+            k = (sa.get('client_email'), sa.get('private_key_id'))   # 같은 키를 두 군데 넣었으면 (줄바꿈만 달라도) 한 번만
+        except Exception:
+            k = raw
+        if k in seen:
+            continue
+        seen.add(k)
         try:
             out.append(json_token(app, raw))
         except Exception as e:
