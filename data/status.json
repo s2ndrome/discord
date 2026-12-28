@@ -5,17 +5,18 @@
   "dc": "ok"
  },
  "code": "talk 서버",
- "chars": 3,
+ "chars": 2,
  "voice": {},
  "opus": true,
  "talk_put": "ok",
  "fail": {
-  "dc": "12-26 23:17 버텍스(global) · HTTP 429 RESOURCE_EXHAUSTED"
+  "t": "12-28 18:34 HTTP 404 → 모델 이름 확인 · 429 → 한도(잠시 뒤 · 다른 지역) · 402 → AI Studio 크레딧 바닥 · 400/403 , 모델1 · 버텍스(global): HTTP 40"
  },
  "bots": {
-  "cotalk:main": "연결됨 · 서버 1개",
-  "dc:d413823a7ec": "연결됨 · 서버 0개"
+  "cotalk:main": "연결됨 · 서버 1개"
  },
+ "alive": "12-28 18시",
+ "lag": "없음",
  "version": "",
- "at": "12-26 23:24"
+ "at": "12-28 18:37"
 }
