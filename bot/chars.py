@@ -388,21 +388,76 @@ def cred_info(app, char=''):
     """이 앱(캐릭터)이 지금 쓰는 구글 AI 계정 (비밀 값은 빼고 프로젝트 · 계정 이름만)"""
     cr = app_creds(app, char)
     out = ['캐릭터 전용'] if cr.get('who') == 'char' else []
+    kk = [] if cr.get('who') == 'char' else kakao_keys(app)
+    if kk:
+        ps = []
+        for raw in kk:
+            try:
+                ps.append(json.loads(raw).get('project_id', '?'))
+            except Exception:
+                ps.append('?')
+        out.append(f"카톡과 같은 버텍스 키 {len(kk)}개 (위부터: {', '.join(ps)})")
     if cr['json']:
         try:
             sa = json.loads(cr['json'])
-            out.append(f"버텍스 전용 JSON · 프로젝트 {sa.get('project_id')} · {sa.get('client_email')}")
+            out.append(f"{'그다음 ' if kk else ''}버텍스 전용 JSON · 프로젝트 {sa.get('project_id')} · {sa.get('client_email')}")
         except Exception:
             out.append('버텍스 전용 JSON (내용을 못 읽음)')
     if cr['keys']:
         out.append(f"AI Studio 키 {len(cr['keys'])}개 (끝자리 " + ', '.join('…' + k[-4:] for k in cr['keys']) + ')')
-    if not out:
+    if not out or out == ['캐릭터 전용']:
         try:
             email = secrets_src._meta('instance/service-accounts/default/email')
             out.append(f'버텍스 VM 계정 · 프로젝트 {secrets_src.project()} · {email}')
         except Exception:
             out.append('버텍스 VM 계정 (정보를 못 읽음)' if not os.environ.get('VERTEX_JSON') else '버텍스 VERTEX_JSON 환경변수')
     return ' + '.join(out)
+
+
+KAKAO_KEYS = {}      # 앱 → (읽은 때, [버텍스 JSON]) 카톡 쪽(talk 서버)과 같은 키. 메모리에만
+
+
+def kakao_keys(app):
+    """talk 서버가 카톡에서 쓰는 버텍스 키들 (사이트에서 넣은 키 → VERTEX_JSON_<앱>). VM 계정 ID 토큰으로만 받음, 10분마다"""
+    app = base_app(app)
+    t, v = KAKAO_KEYS.get(app, (0, None))
+    if v is not None and time.time() - t < 600:
+        return v
+    tok = bot_id_token()
+    out = v or []
+    if tok:
+        req = urllib.request.Request(f'{TALK_API}/{app}/botkeys', headers={'Authorization': 'Bearer ' + tok, 'User-Agent': 'discord-bot'})
+        try:
+            with urllib.request.urlopen(req, timeout=30) as r:
+                out = [x for x in json.load(r).get('keys') or [] if isinstance(x, str) and x.strip().startswith('{')]
+        except Exception as e:
+            print(f'[버텍스] {app} 카톡 키를 못 받음 ({type(e).__name__})')
+    KAKAO_KEYS[app] = (time.time(), out)
+    return out
+
+
+def vertex_list(app, orig=None):
+    """버텍스 [(프로젝트, 토큰)] 쓸 순서: 캐릭터 전용 JSON → 카톡과 같은 키들 (한도 · 결제가 막히면 다음 키) → 앱 전용 JSON → (AI Studio 키만 있으면 없음) → VM 계정"""
+    cr = app_creds(app)
+    raws = [cr['json']] if cr.get('who') == 'char' and cr['json'] else []
+    if not raws and not (cr.get('who') == 'char' and cr['keys']):
+        raws = kakao_keys(app) + ([cr['json']] if cr['json'] else [])
+    out = []
+    for raw in dict.fromkeys(raws):
+        try:
+            out.append(json_token(app, raw))
+        except Exception as e:
+            print(f'[버텍스] {app} JSON 키로 접속 못 함 ({type(e).__name__})')
+    if out or raws or cr['keys']:
+        return out
+    if os.environ.get('VERTEX_JSON') and orig:
+        v = orig()
+        return [v] if v else []
+    try:
+        return [(secrets_src.project(), secrets_src.token())]
+    except Exception as e:
+        print(f'[버텍스] VM 서비스 계정 토큰을 못 받았어요 ({type(e).__name__})')
+        return []
 
 
 def vertex_patch(orig, app):
@@ -518,11 +573,11 @@ class App:
         spec.loader.exec_module(m)
         aes = self.key
         m._aes = lambda: aes                                  # 이 앱의 열쇠로 풀고 잠금
-        m.vertex_token = vertex_patch(m.vertex_token, self.name)
-        if hasattr(m, 'vertex_tokens'):                       # 새 앱 코드: 키 여러 개 → 봇은 이 앱 전용 키 하나 (또는 VM 계정)
-            vt_ = m.vertex_token
-            m.vertex_tokens = lambda: [x for x in [vt_()] if x]
-            m.has_vertex = lambda: bool(vt_())
+        orig_vt, name_ = m.vertex_token, self.name
+        m.vertex_token = lambda: (vertex_list(name_, orig_vt) or [None])[0]
+        if hasattr(m, 'vertex_tokens'):                       # 새 앱 코드: 키 여러 개 → 카톡과 같은 순서로 (막히면 다음 키)
+            m.vertex_tokens = lambda: vertex_list(name_, orig_vt)
+            m.has_vertex = lambda: bool(vertex_list(name_, orig_vt))
         m.api_keys = keys_patch(m, self.name)
         if DC_RULE_FROM in m.GRP_RULE:
             m.GRP_RULE = m.GRP_RULE.replace(DC_RULE_FROM, DC_RULE_TO)
