@@ -8,13 +8,13 @@
  "chars": 2,
  "voice": {},
  "opus": true,
- "talk_put": "ok",
+ "talk_put": "아직",
  "fail": {},
  "bots": {
   "cotalk:main": "연결됨 · 서버 1개"
  },
- "alive": "12-28 20시",
+ "alive": "12-28 21시",
  "lag": "없음",
  "version": "",
- "at": "12-28 20:00"
+ "at": "12-28 21:08"
 }
