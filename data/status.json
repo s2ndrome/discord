@@ -10,13 +10,13 @@
  "opus": true,
  "talk_put": "ok",
  "fail": {
-  "t": "12-29 02:31 gemini-3.8-flash: 버텍스(global) · HTTP 403 PERMISSION_DENIED, gemini-helium: 버텍스(global#2) · HTTP 429 RESOURCE"
+  "t": "12-29 17:00 ?: HTTP 404 → 모델 이름 확인 · 429 → 한도(잠시 뒤 · 다른 지역) · 402 → AI Studio 크레딧 바닥 · 400/403 , ?: 모델1 · 버텍스(global): H"
  },
  "bots": {
   "cotalk:main": "연결됨 · 서버 1개"
  },
- "alive": "12-29 16시",
+ "alive": "12-29 17시",
  "lag": "없음",
  "version": "",
- "at": "12-29 16:01"
+ "at": "12-29 17:00"
 }
