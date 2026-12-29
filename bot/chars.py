@@ -283,6 +283,28 @@ APP_CREDS = {}      # 앱 → (읽은 때, {'json': 서비스 계정 JSON, 'keys
 JSON_TOK = {}       # 앱 → (프로젝트, 토큰, 만료)
 
 
+LOOK_FN = None       # main.py 가 채움: (앱, 캐릭터id) → (캐릭터 외형 덮어쓰기 글, [(이름들, 외형 글)] 디스코드 사람들)
+
+
+def look_pic(m, cfg, app, cid, desc):
+    """(사진: …) → 그림. 앱 dm_pic 과 같되 디스코드에서 정한 외형 (캐릭터 · 사진 설명에 이름이 나온 사람) 을 같이 넣음"""
+    cl, ul = LOOK_FN(app, cid) if LOOK_FN else ('', [])
+    low = desc.lower()
+    who = [(next(n for n in ns if n and n.lower() in low), t) for ns, t in ul if any(n and n.lower() in low for n in ns)][:3]
+    if not cl and not who:
+        return m.dm_pic(cfg, desc)
+    me = bool(m.PERSON_RE.search(desc)) or m.C(cfg, 'ai_name') in desc
+    look = (cl or str(m.C(cfg, 'feed_look') or '')).strip() if me else ''
+    d2 = desc + ''.join(f"\n(Fixed appearance of {n}, keep exactly this: {t[:500]})" for n, t in who)
+    try:
+        img, _im = m.gemini_image(cfg, d2, m.profile_ref(cfg) if me else None, person=bool(me or who), look=look)
+    except (SystemExit, Exception) as e:
+        print(f'[사진 못 그림] {type(e).__name__}')
+        return None
+    raw = m.sb_jpeg(img) if img else b''
+    return base64.b64encode(raw).decode() if raw else None
+
+
 CUR_CHAR = ['']      # 지금 말하는 캐릭터 '<앱>-<캐릭터id>' (speak 는 LOCK 안에서 하나씩만 돌아서 전역으로 충분)
 
 
@@ -790,7 +812,7 @@ class App:
                 if pic_left <= 0 or not m.C(cfg, 'chat_img'):
                     break
                 pic_left -= 1
-                b = m.dm_pic(cfg, desc)
+                b = look_pic(m, cfg, self.name, cid, desc)
                 if b:
                     out.append(('photo', base64.b64decode(b)))
         use = list(m.USAGE)

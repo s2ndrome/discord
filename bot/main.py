@@ -27,7 +27,7 @@ from zoneinfo import ZoneInfo
 import discord
 from discord import app_commands
 
-from . import secrets_src
+from . import chars, secrets_src
 from .chars import LOCK, SYNC_NOTE, SYNC_OK, VOICES, Roster, app_creds, cred_info, sync_files, talk_dispatch, talk_put, tts
 from .store import MEM_MODES, NSFW_MODES, Store
 
@@ -484,6 +484,8 @@ def server_rule(ch, c):
     out += ("\n- 대화 속 (○○의 '…'에 답장) 은 누가 그 말에 답장했다는 뜻이야. 너한테 답장한 거면 그 말에 이어서 대답해."
             "\n- 드물게, 사람(캐릭터 말고)의 좀 전 말을 집어서 대답할 때만 첫 메시지 맨 앞에 [답장=그 사람 디스코드 이름 그대로] 를 붙여. "
             "보통은 쓰지 마 (바로 위 말에 대답하거나 그냥 이어서 말할 때, 다른 캐릭터한테 말할 때는 절대 안 씀).")
+    if store.d.get('looks_user'):
+        out += "\n- (사진: …) 에 사람이 나오면 설명에 그 사람 이름을 디스코드 이름 그대로 써 (외형은 따로 맞춰서 그려 줌)."
     if react_client(ch, c):
         out += ("\n- 메시지에 이모지 반응을 남길 수 있어: 아무 줄에 [반응=😂] 처럼 써 (이모지 하나" + (", 서버 이모지는 [반응={" + ems[0] + "}]" if ems else '') +
                 "). 가장 최근에 남이 한 말에 달려. 사람들한테 안 보이는 표시야. 가끔, 말 대신 반응만 해도 돼 (그땐 그 줄만 써).")
@@ -1553,6 +1555,87 @@ async def cmd_aff_reset(it: discord.Interaction, key: str, who: discord.Member =
         a.pop(key, None)
     store.save()
     await it.response.send_message('지웠어요.', ephemeral=True)
+
+
+# ---------------------------------------------------------------- 외형 (캐릭터가 사진을 그릴 때 참고)
+lgrp = app_commands.Group(name='외형', description='캐릭터가 사진을 그릴 때 참고할 외형 (캐릭터 · 나)')
+
+
+def looks_of(app, cid):
+    cl = (store.d.get('looks_char') or {}).get(f'{app}:{cid}', '')
+    ul = []
+    for uid, v in (store.d.get('looks_user') or {}).items():
+        names = [x.strip() for x in str(v.get('names') or '').replace('，', ',').split(',') if x.strip()]
+        if names and v.get('text'):
+            ul.append((names, v['text']))
+    return cl, ul
+
+
+chars.LOOK_FN = looks_of
+
+
+class LookModal(discord.ui.Modal):
+    names = discord.ui.TextInput(label='사진 설명에 나올 이름 (쉼표로 여러 개)', required=False, max_length=100)
+    text = discord.ui.TextInput(label='외형 (비우고 저장하면 지움)', style=discord.TextStyle.paragraph, required=False, max_length=1500,
+                                placeholder='예: 20대 여자, 검은 단발, 앞머리, 큰 눈, 160cm, 마른 편, 오른쪽 눈 밑 점 (영어로 써도 돼요)')
+
+    def __init__(self, kind, key, title, names, cur):
+        super().__init__(title=title[:45])
+        self.kind, self.key = kind, key
+        self.text.default = cur
+        if kind == 'char':
+            self.remove_item(self.names)
+        else:
+            self.names.default = names
+
+    async def on_submit(self, it: discord.Interaction):
+        t = str(self.text.value or '').strip()
+        d = store.d.setdefault('looks_' + self.kind, {})
+        if not t:
+            d.pop(self.key, None)
+        elif self.kind == 'char':
+            d[self.key] = t
+        else:
+            d[self.key] = {'names': str(self.names.value or '').strip() or it.user.display_name, 'text': t}
+        store.save()
+        await it.response.send_message(f'외형: ' + (f'저장했어요 ({len(t)}자). 다음 사진부터 반영돼요.' if t else '지웠어요.'), ephemeral=True)
+
+
+@lgrp.command(name='나', description='내 외형 (캐릭터가 나를 사진에 그릴 때 참고. 나만 보임)')
+async def cmd_look_me(it: discord.Interaction):
+    v = (store.d.get('looks_user') or {}).get(str(it.user.id)) or {}
+    names = v.get('names') or ', '.join(dict.fromkeys([it.user.display_name, it.user.name]))
+    await it.response.send_modal(LookModal('user', str(it.user.id), '내 외형', names, v.get('text') or ''))
+
+
+@lgrp.command(name='캐릭터', description='캐릭터 외형 (디스코드 사진에서만, 비우면 앱 설정의 외형 그대로)')
+@app_commands.rename(key='캐릭터')
+@app_commands.autocomplete(key=ac_all)
+async def cmd_look_char(it: discord.Interaction, key: str):
+    if not is_owner(it):
+        return await deny(it)
+    if key not in roster.chars:
+        return await it.response.send_message('그런 캐릭터가 없어요.', ephemeral=True)
+    c = roster.chars[key]
+    cur = (store.d.get('looks_char') or {}).get(key, '')
+    if not cur:
+        try:
+            cur = str(await asyncio.wait_for(asyncio.to_thread(locked, lambda: c.app.mod.C(c.app.ctx(c.cid)[0], 'feed_look')), 2) or '')
+        except Exception:
+            cur = ''
+    await it.response.send_modal(LookModal('char', key, f'{dname(c)} 외형', '', cur[:1500]))
+
+
+@lgrp.command(name='보기', description='저장된 외형 (나만 보임)')
+async def cmd_look_view(it: discord.Interaction):
+    lc, lu = store.d.get('looks_char') or {}, store.d.get('looks_user') or {}
+    own = is_owner(it)
+    rows = [f"**{dname(roster.chars[k]) if k in roster.chars else k}** (캐릭터)\n{v[:300]}" for k, v in lc.items()] if own else []
+    rows += [f"**{v.get('names')}**\n{str(v.get('text'))[:300]}" for u, v in lu.items() if own or u == str(it.user.id)]
+    await it.response.send_message(('\n\n'.join(rows) or '저장된 외형이 없어요. /외형 나 · /외형 캐릭터 로 넣어요.')[:1990], ephemeral=True)
+
+
+tree.add_command(lgrp)
 
 
 ogrp = app_commands.Group(name='ooc', description='대화 밖 지시 (채팅에 ooc: … 라고 쓰면 저장돼서 캐릭터들이 계속 따름)')
