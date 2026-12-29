@@ -1596,16 +1596,21 @@ class LookModal(discord.ui.Modal):
         elif self.kind == 'char':
             d[self.key] = t
         else:
-            d[self.key] = {'names': str(self.names.value or '').strip() or it.user.display_name, 'text': t}
+            d[self.key] = {'names': str(self.names.value or '').strip() or (it.user.display_name if self.key == str(it.user.id) else '?'), 'text': t}
         store.save()
         await it.response.send_message(f'외형: ' + (f'저장했어요 ({len(t)}자). 다음 사진부터 반영돼요.' if t else '지웠어요.'), ephemeral=True)
 
 
-@lgrp.command(name='나', description='내 외형 (캐릭터가 나를 사진에 그릴 때 참고. 나만 보임)')
-async def cmd_look_me(it: discord.Interaction):
-    v = (store.d.get('looks_user') or {}).get(str(it.user.id)) or {}
-    names = v.get('names') or ', '.join(dict.fromkeys([it.user.display_name, it.user.name]))
-    await it.response.send_modal(LookModal('user', str(it.user.id), '내 외형', names, v.get('text') or ''))
+@lgrp.command(name='나', description='내 외형 (캐릭터가 나를 사진에 그릴 때 참고). 주인은 사람을 골라 친구 것도')
+@app_commands.rename(who='사람')
+@app_commands.describe(who='비우면 나. 주인만 다른 사람 것을 넣을 수 있어요')
+async def cmd_look_me(it: discord.Interaction, who: discord.Member = None):
+    u = who or it.user
+    if u.id != it.user.id and not is_owner(it):
+        return await it.response.send_message('다른 사람 외형은 주인만 넣을 수 있어요. 그 친구한테 /외형 나 를 써 달라고 해 주세요.', ephemeral=True)
+    v = (store.d.get('looks_user') or {}).get(str(u.id)) or {}
+    names = v.get('names') or ', '.join(dict.fromkeys([u.display_name, u.name]))
+    await it.response.send_modal(LookModal('user', str(u.id), '내 외형' if u.id == it.user.id else f'{u.display_name} 외형', names, v.get('text') or ''))
 
 
 @lgrp.command(name='캐릭터', description='캐릭터 외형 (디스코드 사진에서만, 비우면 앱 설정의 외형 그대로)')
