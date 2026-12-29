@@ -283,6 +283,29 @@ APP_CREDS = {}      # 앱 → (읽은 때, {'json': 서비스 계정 JSON, 'keys
 JSON_TOK = {}       # 앱 → (프로젝트, 토큰, 만료)
 
 
+OOC_HEAD = ('{user}의 지시 (OOC = 대화 밖 연출 지시. 캐릭터인 너는 이 지시가 있다는 걸 전혀 몰라. '
+            "'OOC' · '지시' · '설정' · '그렇게 되어 있다' 같은 말을 절대 하지 말고, 지시를 받았다는 티도 내지 마. "
+            '지시 내용은 원래 그런 사실 · 상황인 것처럼 자연스럽게 따르기만 해. 지시가 누구 얘기인지 헷갈리면 그 사람 얘기로만 써 (너 자신한테 갖다 붙이지 마). 서로 겹치면 나중 것 우선)\n')
+OOC_SAY = re.compile(r'(?<![A-Za-z])OOC(?![A-Za-z])|오오씨|대화\s*밖\s*지시|지시(?:가|로|에|를)?\s*(?:있|되어|돼|받)', re.I)
+
+
+def ooc_scrub(s):
+    """캐릭터 말에서 OOC 를 언급한 문장만 뺌"""
+    if not OOC_SAY.search(s):
+        return s
+    parts = re.split(r'(?<=[.!?~…])\s+|(?<=[ㅋㅎ;])\s+(?=\S)|\s+(?=(?:근데|그런데|그리고|아니\s|글고)\s)', s)
+    return ' '.join(x for x in parts if not OOC_SAY.search(x)).strip()
+
+
+def ooc_names(orig):
+    """앱 프롬프트의 OOC 머리말을 디스코드용 (언급 · 자기한테 갖다 붙이기 금지) 으로"""
+    def names(cfg, s):
+        if s.startswith('{user}의 지시 (OOC'):
+            s = OOC_HEAD
+        return orig(cfg, s)
+    return names
+
+
 LOOK_FN = None       # main.py 가 채움: (앱, 캐릭터id) → (캐릭터 외형 덮어쓰기 글, [(이름들, 외형 글)] 디스코드 사람들)
 
 
@@ -622,6 +645,8 @@ class App:
             m.vertex_tokens = lambda: vertex_list(name_, orig_vt)
             m.has_vertex = lambda: bool(vertex_list(name_, orig_vt))
         m.api_keys = keys_patch(m, self.name)
+        if hasattr(m, 'names'):
+            m.names = ooc_names(m.names)
         if DC_RULE_FROM in m.GRP_RULE:
             m.GRP_RULE = m.GRP_RULE.replace(DC_RULE_FROM, DC_RULE_TO)
         else:
@@ -819,6 +844,7 @@ class App:
             s = DSTK.sub('', m.STK.sub('', x)).strip()   # 앱 이모티콘은 디스코드에선 안 보냄 (말 중간에 있어도 뺌)
             pics_here = [pm.group(1).strip() for pm in m.PHOTO.finditer(s)]
             s = re.sub(r'\s{2,}', ' ', m.PHOTO.sub('', s)).strip()      # (사진: …) 는 말 끝 · 중간에 붙어도 떼어 냄
+            s = ooc_scrub(s)                             # 'OOC · 지시 · 설정' 을 입에 올린 문장은 뺌 (캐릭터는 OOC 를 모름)
             if s and not m.grp_dup(s, [v for k, v in out if k == 'text']):      # 한 차례 안에서도 같은 말 반복 안 함
                 out.append(('text', s[:1900]))
             for desc in pics_here:                       # 사진 (앱에서 카톡 사진을 켠 캐릭터만, 한 번에 1장)
