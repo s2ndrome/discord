@@ -286,8 +286,21 @@ JSON_TOK = {}       # 앱 → (프로젝트, 토큰, 만료)
 LOOK_FN = None       # main.py 가 채움: (앱, 캐릭터id) → (캐릭터 외형 덮어쓰기 글, [(이름들, 외형 글)] 디스코드 사람들)
 
 
-def look_pic(m, cfg, app, cid, desc):
-    """(사진: …) → 그림. 앱 dm_pic 과 같되 디스코드에서 정한 외형 (캐릭터 · 사진 설명에 이름이 나온 사람) 을 같이 넣음"""
+def ref_files(app, root, cfg):
+    """앱 설정의 외형 참고 사진 (최대 3장) · 프사를 talk 서버에서 받아 둠 (없을 때만, 잠긴 채로)"""
+    for p in [x for x in (cfg.get('feed_refs') or []) if isinstance(x, str)][:3] + [cfg.get('ai_photo')]:
+        if isinstance(p, str) and p.startswith('data/') and '..' not in p and not os.path.exists(os.path.join(root, p)):
+            try:
+                talk_file(app, root, p)
+            except Exception as e:
+                print(f'[참고 사진 못 받음] {type(e).__name__}')
+
+
+def look_pic(m, cfg, app, cid, desc, root=None):
+    """(사진: …) → 그림. 앱 dm_pic 과 같되 디스코드에서 정한 외형 (캐릭터 · 사진 설명에 이름이 나온 사람) 을 같이 넣음.
+    앱 설정의 외형 참고 사진도 받아 둬서 같이 씀"""
+    if root:
+        ref_files(app, root, cfg)
     cl, ul = LOOK_FN(app, cid) if LOOK_FN else ('', [])
     low = desc.lower()
     who = [(next(n for n in ns if n and n.lower() in low), t) for ns, t in ul if any(n and n.lower() in low for n in ns)][:3]
@@ -812,7 +825,7 @@ class App:
                 if pic_left <= 0 or not m.C(cfg, 'chat_img'):
                     break
                 pic_left -= 1
-                b = look_pic(m, cfg, self.name, cid, desc)
+                b = look_pic(m, cfg, self.name, cid, desc, self.root)
                 if b:
                     out.append(('photo', base64.b64decode(b)))
         use = list(m.USAGE)
